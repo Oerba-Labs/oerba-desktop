@@ -52,7 +52,8 @@ function draw(raw: unknown): void {
   try { host = held === "" ? "" : new URL(held).host; } catch { host = ""; }
   const heldEl = el("held") as HTMLButtonElement;
   heldEl.hidden = host === "";
-  heldEl.textContent = host === "" ? "" : `\u2197 ${host.slice(0, 60)}`;
+  // A long host is shown by its end, where its own domain is: `accounts.example.com.<filler>.evil.example` shows `…evil.example`.
+  heldEl.textContent = host === "" ? "" : `\u2197 ${host.length > 24 ? `\u2026${host.slice(-23)}` : host}`;
   heldEl.title = host === "" ? "" : `The page asked to open ${held.slice(0, 300)}. Press to open it in your browser.`;
 
   // Below the bar, while there is no picture of the phone, or no page: what is under way, or why not, with a spinner while it is.

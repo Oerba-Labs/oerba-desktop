@@ -534,6 +534,22 @@ export async function runSelftest(h: Hooks): Promise<void> {
           check("its WebRTC sent nothing to an address it named, by UDP or TCP, where Chromium's default would have", rtcPolicy === "disable_non_proxied_udp" && udpControl > 0 && tcpControl > 0 && udpHeard === udpControl && turnConns.length === tcpControl, `${rtcPolicy} udp ${udpControl} then ${udpHeard - udpControl}; tcp ${tcpControl} then ${turnConns.length - tcpControl}`);
           udp.close();
           turn.close();
+          // Nor WebTransport (QUIC, over UDP) to an address it names; with no fence, for a moment, the stand-in shows whether it would.
+          const quic = dgram.createSocket("udp4");
+          let quicHeard = 0;
+          quic.on("message", () => { quicHeard++; });
+          await new Promise<void>((r) => quic.bind(0, "127.0.0.1", () => r()));
+          const wt = `(async () => { try { const t = new WebTransport("https://127.0.0.1:${quic.address().port}/x"); t.closed.catch(() => {}); const how = await Promise.race([t.ready.then(() => 'ready', (e) => 'failed ' + e.name), new Promise((r) => setTimeout(() => r('no answer'), 2500))]); try { t.close(); } catch {} return how; } catch (e) { return 'refused ' + e.name; } })()`;
+          const q0 = refusals.total;
+          const wtFenced = String(await page.executeJavaScript(wt));
+          const quicFenced = quicHeard;
+          await own.setProxy({ mode: "direct" });
+          const wtOpen = String(await page.executeJavaScript(wt));
+          const quicOpen = quicHeard - quicFenced;
+          panel.web.forwardsChanged();
+          await panel.web.fenced;
+          check("its WebTransport sent nothing to an address it named", quicFenced === 0, `fenced: ${wtFenced}, heard ${quicFenced}; unfenced: ${wtOpen}, heard ${quicOpen} | ${refusals.list.slice(-Math.min(refusals.list.length, refusals.total - q0)).join(" ")}`);
+          quic.close();
           const d0 = refusals.total;
           page.downloadURL(`${origin}/file`);
           await until("its download refused", () => refusals.total > d0 && refusals.list.slice(-3).includes("download"));
@@ -796,6 +812,11 @@ export async function runSelftest(h: Hooks): Promise<void> {
         await until("the link held in the bar", async () => (await held()) !== "");
         const h1 = await held();
         check("a press on a link out of the Browser tab's page opened nothing, the bar holds it by its host, and the page stayed", opened.length === o0 && h1.startsWith("\u2197 example.invalid|") && h1.includes("https://example.invalid/from-browser") && page.getURL() === at, `${h1} ${opened.slice(o0).join(" ")} ${page.getURL()}`);
+        // A press on it at once opens nothing: the bar must have shown it for a second.
+        await barB.executeJavaScript("document.getElementById('held').click(); 1");
+        await sleep(200);
+        check("a press in the bar the moment the link appears opens nothing", opened.length === o0, opened.slice(o0).join(" "));
+        await sleep(1000);
         await barB.executeJavaScript("document.getElementById('held').click(); 1");
         await until("the held link opened", () => opened.length > o0);
         await until("the bar let it go", async () => (await held()) === "");
@@ -804,6 +825,20 @@ export async function runSelftest(h: Hooks): Promise<void> {
         await until("the script's link held", async () => (await held()) !== "");
         await sleep(300);
         check("a script's link out of it, with no press, opened nothing, and is held the same", opened.length === o0 + 1 && page.getURL() === at && (await held()).includes("browser-no-press"), opened.slice(o0).join(" "));
+        // Swapped for another as the pointer goes to the bar, a press opens neither.
+        await sleep(1100);
+        await page.executeJavaScript("location.href = 'https://example.invalid/swapped'; 1").catch(() => undefined);
+        await barB.executeJavaScript("document.getElementById('held').click(); 1");
+        await sleep(400);
+        check("a link swapped just before a press in the bar opens nothing, the old or the new", opened.length === o0 + 1, opened.slice(o0).join(" "));
+        // A long host is shown by its end.
+        await page.executeJavaScript("location.href = 'https://accounts.example.com.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.evil.example/x'; 1").catch(() => undefined);
+        await until("the long link held", async () => (await held()).includes("evil.example/x"));
+        check("a long host is shown by its end, where its own domain is", (await held()).startsWith("\u2197 \u2026") && (await held()).split("|")[0]!.endsWith("aaa.evil.example"), await held());
+        // Its own navigation lets the held link go.
+        page.reload();
+        await until("the held link let go on reload", async () => (await held()) === "");
+        check("reloaded, the page's held link is let go", true);
         await clickIn("own");
         await until("its own link followed", () => page.getURL() === `${at}two` && !page.isLoading());
         check("a link of its own dev server is followed in the tab, at the size it was", String(await page.executeJavaScript("innerWidth")) === "390");

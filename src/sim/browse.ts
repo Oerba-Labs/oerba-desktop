@@ -86,8 +86,8 @@ export function browserRequestAllowed(url: string, ports: readonly number[]): bo
 }
 
 /** Where a workspace's session sends what its request filter never sees, beneath it: DevTools' own fetches (a source map the page
-    names is fetched by DevTools from the main process, not as a request of the page's, as a probe showed on Electron 44) and WebRTC's
-    TCP (a TURN server's, which the page names). Every connection goes to a proxy at 127.0.0.1:1, where nothing listens (a privileged
+    names is fetched by DevTools from the main process, not as a request of the page's, as the self-test showed on Electron 44),
+    WebRTC's TCP (a TURN server's, which the page names) and WebTransport. Every connection goes to a proxy at 127.0.0.1:1, where nothing listens (a privileged
     port), and so fails, except to the shown workspace's own forwards; `<-loopback>` takes away Chromium's own exception for this Mac's
     loopback. The page's own requests are vetted before any of it, so this changes nothing of what they reach. */
 export const NOWHERE = "127.0.0.1:1";

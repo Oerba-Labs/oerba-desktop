@@ -3,14 +3,15 @@
    Reload and DevTools. Its page runs the developer's code, so it is a stranger:
    - its role ("browser") lets its top frame and its frames be pages of that workspace's own forwards alone (src/policy/navigation.ts);
      a link anywhere else is held for the bar, which shows its host, and opens in the system browser only when the person presses it
-     there: a press in the page is no sign the person chose the link, since the page can make any click one (src/shell/hardening.ts);
+     there, once the bar has shown it unchanged for a second: a press in the page is no sign the person chose the link, since the
+     page can make any click one (src/shell/hardening.ts);
    - its requests may reach that workspace's own forwards alone (browserRequestAllowed): not another program's port on this Mac, nor
      another workspace's, nor the tailnet as the person, nor the LAN, nor the internet;
    - its session is the workspace's own and in memory alone (browserPartition): its cookies and storage never meet another
      workspace's, Oerba's or the simulator's, are kept while the app runs, and are gone when it quits;
    - what its session's network does that is not a request of the page's, and so is not vetted (DevTools' own fetches, a source map
-     the page names among them; WebRTC's TCP), goes nowhere but to its own forwards, by a proxy that fails (fenceRules); and WebRTC
-     may use no UDP at all;
+     the page names among them; WebRTC's TCP; WebTransport), goes nowhere but to its own forwards, by a proxy that fails (fenceRules),
+     set before the page loads (the page is not shown if it cannot be); and WebRTC may use no UDP at all;
    - it gets no preload, and every permission (fullscreen and the pointer's lock among them), download, device and window is refused,
      as for every view (src/shell/hardening.ts).
    It is opened by the person's own choices: the Browser tab chosen, a port chosen in its picker, the panel opened on the tab it was
@@ -43,6 +44,10 @@ export interface WebState {
 
 export const CHOOSE_PORT = "Choose a port";
 
+/** How long the bar must have shown a held link, unchanged, before a press there opens it: a page that swaps its link as the pointer
+    leaves it, for the bar, gets nothing opened. */
+export const HELD_SETTLE_MS = 1000;
+
 export const freshWebState = (): WebState => ({ label: CHOOSE_PORT, size: "phone", status: "", loading: false, shown: false, devtools: false, refused: 0, held: "" });
 
 export interface WebHooks {
@@ -60,14 +65,15 @@ export class PanelBrowser {
   private rect: Rect | null = null;
   private zoom = 1;
   private refused = 0;
-  /** The latest link out of the shown page, held for the bar. */
+  /** The latest link out of the shown page, held for the bar; and the one the bar was last told of, and when. */
   private held: string | null = null;
+  private shownHeld: { url: string; at: number } | null = null;
   /** The size it draws at; kept while the app runs, for every workspace. */
   size: Size = "phone";
   /** The sessions whose requests are already vetted here: each is made once, and its filter set once. */
   private readonly filtered = new Set<string>();
-  /** The last change of a session's fence, once it has taken (the self-test's). */
-  fenced: Promise<void> = Promise.resolve();
+  /** The last change of a session's fence: true once it has taken, false if it could not be set (the self-test's). */
+  fenced: Promise<boolean> = Promise.resolve(true);
 
   constructor(private readonly policy: NavPolicy, private readonly safe: WebPreferences, private readonly hooks: WebHooks) {
     browserLinks.hold = (wc, url) => this.hold(wc, url);
@@ -96,6 +102,7 @@ export class PanelBrowser {
     const fenced = this.allow();
     this.refused = 0;
     this.held = null;
+    this.shownHeld = null;
     if (!this.view) {
       // No preload: the workspace's page gets no bridge of any kind.
       const view = new WebContentsView({ webPreferences: { ...this.safe, partition } });
@@ -110,7 +117,8 @@ export class PanelBrowser {
       wc.on("did-start-loading", () => { if (mine()) this.hooks.changed({ loading: true }); });
       wc.on("did-stop-loading", () => { if (mine()) this.hooks.changed({ loading: false }); });
       // The zoom is the session's for the host; it is put back after each navigation, so that 127.0.0.1 or [::1] keeps it too.
-      wc.on("did-navigate", () => { if (mine()) this.applyZoom(); });
+      // A navigation of its own (a reload among them) lets go of a link it held.
+      wc.on("did-navigate", () => { if (mine()) { this.applyZoom(); this.letGo(); } });
       wc.on("did-fail-load", (_e, code, desc, _url, isMainFrame) => {
         if (!mine() || !isMainFrame || code === -3) return;   // -3: a load given up for another, which says nothing
         this.hooks.changed({ status: `Could not load the page (${String(desc).slice(0, 60)}).`, loading: false });
@@ -120,11 +128,12 @@ export class PanelBrowser {
     }
     this.place();
     this.hooks.changed({ label: webLabel(t.name, t.remote), status: "", shown: true, loading: true, refused: 0, held: "" });
-    // Loaded once the fence has taken, so that nothing of the page's session goes out before it.
+    // Loaded once the fence has taken, so that nothing of the page's session goes out before it; not at all if it could not be set.
     const view = this.view;
-    void fenced.then(() => {
-      if (this.view === view && this.shownTarget === t && !view.webContents.isDestroyed()) return view.webContents.loadURL(`http://localhost:${t.local}/`);
-      return undefined;
+    void fenced.then((ok) => {
+      if (this.view !== view || this.shownTarget !== t || view.webContents.isDestroyed()) return undefined;
+      if (!ok) { this.unfenced(t); return undefined; }
+      return view.webContents.loadURL(`http://localhost:${t.local}/`);
     }).catch(() => undefined);
   }
 
@@ -160,20 +169,35 @@ export class PanelBrowser {
     this.tell();
   }
 
-  /** The held link, pressed in the bar: opened in the system browser, once, if it is still an https address. */
+  /** The held link, pressed in the bar: opened in the system browser, once, if it is the one the bar has shown, unchanged for a
+      second, and still an https address. A press on a link changed meanwhile opens nothing; the bar shows the new one. */
   openHeld(): void {
-    const url = this.held;
-    this.held = null;
-    this.hooks.changed({ held: "" });
-    const target = url === null ? null : externalTarget(url);
+    const shown = this.shownHeld;
+    if (shown === null || this.held !== shown.url || Date.now() - shown.at < HELD_SETTLE_MS) { refusals.push("linkout:unsettled"); return; }
+    this.letGo();
+    const target = externalTarget(shown.url);
     if (target !== null) external.open(target);
+  }
+
+  /** The held link let go, and the bar told. */
+  private letGo(): void {
+    if (this.held === null && this.shownHeld === null) return;
+    this.held = null;
+    this.shownHeld = null;
+    this.hooks.changed({ held: "" });
+  }
+
+  /** The fence could not be set: the page is not shown, and the tab says so. */
+  private unfenced(t: WebTarget): void {
+    this.drop();
+    this.hooks.changed({ label: webLabel(t.name, t.remote), status: "Could not keep this page to its workspace, so it is not shown. Choose it again above." });
   }
 
   /** The relay's forwards changed: the page may reach what its workspace has open now, and goes when its own forward has stopped. */
   forwardsChanged(): void {
     const t = this.shownTarget;
     if (!t) return;
-    void this.allow();
+    void this.allow().then((ok) => { if (!ok && this.shownTarget === t) this.unfenced(t); });
     if (this.policy.browserPorts.includes(t.local)) return;
     this.drop();
     this.hooks.changed({ label: webLabel(t.name, t.remote), status: `${t.name}'s ${t.remote} is no longer open on this Mac. Choose it again above.` });
@@ -186,8 +210,13 @@ export class PanelBrowser {
     this.view = null;
     this.shownTarget = null;
     this.partition = null;
-    if (was !== null) this.fenced = this.fence(was, []);
+    if (was !== null) {
+      this.fenced = this.fence(was, []);
+      // What the page's session still has open goes too: a fence moved does not close a connection already made.
+      void session.fromPartition(was).closeAllConnections().catch(() => undefined);
+    }
     this.held = null;
+    this.shownHeld = null;
     this.policy.browserPorts = [];
     if (v) {
       const win = this.hooks.window();
@@ -202,7 +231,7 @@ export class PanelBrowser {
 
   /** What the page may reach and go to: the numbers its workspace's forwards took on this Mac, none while nothing is shown; and its
       session's fence moved to match. */
-  private allow(): Promise<void> {
+  private allow(): Promise<boolean> {
     const t = this.shownTarget;
     this.policy.browserPorts = t ? this.hooks.forwards(t.owner, t.name) : [];
     if (this.partition !== null) this.fenced = this.fence(this.partition, this.policy.browserPorts);
@@ -210,8 +239,8 @@ export class PanelBrowser {
   }
 
   /** A workspace's session's fence: its network goes to a proxy that fails, but to these forwards (src/sim/browse.ts, fenceRules). */
-  private fence(partition: string, ports: readonly number[]): Promise<void> {
-    return session.fromPartition(partition).setProxy(fenceRules(ports)).catch(() => undefined);
+  private fence(partition: string, ports: readonly number[]): Promise<boolean> {
+    return session.fromPartition(partition).setProxy(fenceRules(ports)).then(() => true, () => false);
   }
 
   /** Every request of a workspace's session is vetted, once its session is made: only while that workspace's page is the one shown, and
@@ -236,7 +265,13 @@ export class PanelBrowser {
   private tellTimer: NodeJS.Timeout | null = null;
   private tell(): void {
     if (this.tellTimer) return;
-    this.tellTimer = setTimeout(() => { this.tellTimer = null; if (this.shownTarget) this.hooks.changed({ refused: this.refused, held: this.held ?? "" }); }, 250);
+    this.tellTimer = setTimeout(() => {
+      this.tellTimer = null;
+      if (!this.shownTarget) return;
+      const held = this.held ?? "";
+      if (held !== (this.shownHeld?.url ?? "")) this.shownHeld = held === "" ? null : { url: held, at: Date.now() };
+      this.hooks.changed({ refused: this.refused, held });
+    }, 250);
     this.tellTimer.unref?.();
   }
 

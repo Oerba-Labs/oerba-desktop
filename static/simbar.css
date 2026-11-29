@@ -52,7 +52,7 @@ nav > button { font-size: 12px; padding: 1px 8px; }
 nav > button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-soft); }
 .spacer { flex: 1; }
 .wstatus { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-button.held { min-width: 0; max-width: 45%; flex: 0 1 auto; font-size: 12px; padding: 2px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.held { flex: 0 0 auto; font-size: 12px; padding: 2px 8px; white-space: nowrap; }
 button[hidden] { display: none; }
 
 /* Below the bar, while the panel has no picture of the phone (it is starting, or could not, or serve-sim stopped): the bar's view
