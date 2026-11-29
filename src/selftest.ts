@@ -410,7 +410,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         await oerba.webContents.executeJavaScript("window.__dpw = []; window.addEventListener('oerba-desktop', (e) => window.__dpw.push(e.detail.workspace)); 1");
         await go("#/", false);
         await presence.openInSimulator("alice", "demo", 8081);
-        await until("the page taken to alice/demo's room", async () => (await hashNow()) === "#/ws/alice/demo");
+        await until("the page taken to alice/demo's room, and the panel shown there", async () => (await hashNow()) === "#/ws/alice/demo" && !panel.aside);
         check("an app opened from the menu bar, away from its room, takes Oerba's page there, and the panel shows beside it",
           panel.open && !panel.aside && panel.room === "alice/demo" && oerba.getBounds().width === W - panelWidth(W), `${await hashNow()} ${panel.room} ${oerba.getBounds().width}`);
         check("  and the page is told the panel is alice/demo's", (await oerba.webContents.executeJavaScript("window.__dpw")).includes("alice/demo"), JSON.stringify(await oerba.webContents.executeJavaScript("window.__dpw")));

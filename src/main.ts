@@ -297,7 +297,6 @@ app.whenReady().then(() => {
     room: () => panel?.room ?? null,
     here: () => panel?.here ?? null,
     belongTo: (room: string | null) => panel?.belongTo(room),
-    at: (room: string | null) => panel?.at(room),
     adopt: (room: string | null) => panel?.adopt(room),
   };
   presence = new Presence({ oerbaOrigin: config.oerbaOrigin, fetchFn: presentFetch, intervalMs: config.presentMs, windowShown: () => !!win && win.isVisible() && !win.isMinimized(), show: showWindow, openRoute, palette: openPalette, openUpdate: () => updateWindow?.show(), restartForUpdate, onIn: () => updater.start(), quit: () => app.quit(), relay, openLocal: (u) => external.open(u), panel: devPanel, memory, ports: config.selftest ? null : onDemandPorts(presentFetch) });

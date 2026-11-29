@@ -42,8 +42,6 @@ export interface PanelDeps {
   here(): string | null;
   /** The panel belongs to this room now, or none. */
   belongTo(room: string | null): void;
-  /** Oerba's page was sent to this room by the app itself: the panel need not wait for the page to say so. */
-  at(room: string | null): void;
   /** Open in another room, moved here with no app in it. */
   adopt(room: string | null): void;
 }
@@ -319,7 +317,9 @@ export class Presence {
       // there first, so that the app does not open into a panel that at once steps aside.
       const room = workspaceKey(owner, name);
       if (panel && room !== null) {
-        if (panel.here() !== room) { this.d.openRoute(route); panel.at(room); }
+        // The page says where it went (main.ts, roomOf): until it does, the panel waits aside rather than guess, so a route that
+        // could not be taken, or a page that went elsewhere, never leaves it beside the wrong page.
+        if (panel.here() !== room) this.d.openRoute(route);
         panel.belongTo(room);
       }
       // The device asked for; else the one the panel shows, where the app is looked at; else the one last used for this workspace.
@@ -438,7 +438,8 @@ export class Presence {
     const ours = panel.isOpen() && (mine === null || panel.room() === null || panel.room() === mine);
     if (ours && !(w && port !== undefined && panel.context() === null)) { await panel.close(); this.render(); return; }
     if (w && port !== undefined) { await this.openInSimulator(w.owner, w.name, port); return; }
-    if (panel.isOpen()) { panel.adopt(mine); this.render(); return; }
+    // Not while a press runs: its app, arriving after, would take the panel back to its own room behind the person's back.
+    if (panel.isOpen()) { if (this.simPress.running) return; panel.adopt(mine); this.render(); return; }
     await this.toggleDevPanel(mine);
   }
 

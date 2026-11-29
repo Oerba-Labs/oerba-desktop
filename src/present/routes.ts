@@ -19,8 +19,9 @@ const SAFE_ROUTE = /^#\/[A-Za-z0-9._@%~/-]{0,300}(?![\s\S])/;
 export const safeRoute = (route: unknown): route is string => typeof route === "string" && SAFE_ROUTE.test(route) && !route.includes("..");
 
 /** The workspace room a page's address is at, as `owner/name` in lower case (src/sim/remember.ts, workspaceKey), or null: Oerba's
-    `#/ws/<owner>/<name>`, with or without a door after it (`/editor`). The dev panel belongs to a room and steps aside elsewhere
-    (0.6.4). Pure; that the page is Oerba's is the caller's to check. */
+    `#/ws/<owner>/<name>`, with or without a door after it (`/editor`): the only two shapes Oerba makes for a room (fburl's order.ts,
+    workspaceHref, and palette.ts), the second put back to the first at once. The dev panel belongs to a room and steps aside
+    elsewhere (0.6.4). Pure; that the page is Oerba's is the caller's to check. */
 export function roomOf(url: string): string | null {
   let hash: string;
   try { hash = new URL(url).hash; } catch { return null; }

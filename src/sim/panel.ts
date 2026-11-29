@@ -248,7 +248,7 @@ export class SimPanel {
   /** Pops the device picker just under the bar's device button. */
   popup(menu: Menu): void {
     const win = this.hooks.window();
-    if (!win || !this.bar) return;
+    if (!win || !this.bar || this.aside) return;
     const [width = 0] = win.getContentSize();
     menu.popup({ window: win, x: width - panelWidth(width) + 8, y: BAR_HEIGHT });
   }
