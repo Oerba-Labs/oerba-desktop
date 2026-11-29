@@ -31,8 +31,27 @@ header.busy .app { display: none; }
 header:not(.busy) .status { display: none; }
 button { font: inherit; cursor: pointer; border-radius: var(--radius); border: 1px solid var(--rule); padding: 3px 10px; background: var(--surface); color: var(--ink); }
 button:hover { background: var(--sunk); }
-button.close { border-color: transparent; padding: 3px 8px; color: var(--ink2); }
+button.close { border-color: transparent; padding: 3px 8px; color: var(--ink2); margin-left: auto; }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button:disabled { opacity: 0.45; cursor: default; }
+button:disabled:hover { background: var(--surface); }
+
+/* The two tabs (0.7.0), Device and Browser, at the bar's left; and the Browser tab's own row below the bar: its sizes, Reload and
+   DevTools. Each tab's pieces show on their own tab alone. */
+.tabs, .sizes { display: flex; flex: none; border: 1px solid var(--rule); border-radius: var(--radius); overflow: hidden; }
+.tabs button, .sizes button { border: 0; border-radius: 0; padding: 2px 8px; font-size: 12px; color: var(--ink2); background: var(--surface); }
+.tabs button + button, .sizes button + button { border-left: 1px solid var(--rule); }
+.tabs button[aria-selected="true"], .sizes button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.for-device { display: contents; }
+.for-web { display: none; }
+body.web .for-device { display: none; }
+body.web header .for-web { display: contents; }
+nav { height: 32px; align-items: center; gap: 6px; padding: 0 8px 0 12px; border-left: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+body.web nav.for-web { display: flex; }
+nav > button { font-size: 12px; padding: 1px 8px; }
+nav > button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-soft); }
+.spacer { flex: 1; }
+.wstatus { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* Below the bar, while the panel has no picture of the phone (it is starting, or could not, or serve-sim stopped): the bar's view
    then fills the column, and this says what is under way, with a spinner while it is. A bar of its own height alone has no room for
@@ -47,4 +66,6 @@ body.loading .spin { display: block; }
   main { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; height: calc(100% - 36px); padding: 24px; text-align: center; background: var(--ground); border-left: 1px solid var(--rule); }
   header:not(.busy) .status, header .status { display: none; }
   header.busy .app { display: block; }
+  /* On the Browser tab the bar fills the column behind the page, below its two rows: this is what shows while there is no page. */
+  body.web main { height: calc(100% - 68px); }
 }

@@ -1,10 +1,12 @@
 /* Where a page of the shell may go. Pure: no Electron, so a test can ask it anything. */
 
+import { isForwardPage } from "../sim/browse";
 import { isSimPage } from "../sim/serve";
 
-/** What a web contents is for: the bundled setup page, the update window, Oerba's live pages, the dev panel's bar (bundled) and
-    its preview (serve-sim's page on this Mac's loopback), or (the self-test's stand-in) a stranger. */
-export type Role = "setup" | "update" | "oerba" | "simbar" | "simulator" | "other";
+/** What a web contents is for: the bundled setup page, the update window, Oerba's live pages, the dev panel's bar (bundled), its
+    preview (serve-sim's page on this Mac's loopback), its Browser tab (a workspace's own web page, through its forwards), or (the
+    self-test's stand-in) a stranger. */
+export type Role = "setup" | "update" | "oerba" | "simbar" | "simulator" | "browser" | "other";
 
 export interface NavPolicy {
   /** Oerba's origin: https://app.oerba.dev, or a loopback one under the self-test. */
@@ -17,6 +19,9 @@ export interface NavPolicy {
   simbarUrl: string;
   /** The origin of serve-sim's preview while the panel shows one (http://127.0.0.1:<port>), else null. Set by the panel alone. */
   simOrigin: string | null;
+  /** The numbers the shown workspace's forwards took on this Mac, while the Browser tab shows one of its pages, else none. Set by
+      the Browser tab alone (src/sim/webview.ts). */
+  browserPorts: readonly number[];
 }
 
 function parse(url: string): URL | null {
@@ -58,11 +63,15 @@ export function mainFrameAllowed(url: string, role: Role, policy: NavPolicy): bo
   if (role === "simbar") return isSimbarPage(url, policy);
   // The preview may only be serve-sim's own page, at the one origin of the preview that is running now.
   if (role === "simulator") return isSimPage(url, policy.simOrigin);
+  // The Browser tab may only show a page of the shown workspace's own forwards; a link anywhere else leaves for the system browser.
+  if (role === "browser") return isForwardPage(url, policy.browserPorts);
   return false;
 }
 
 export function subframeAllowed(url: string, role: Role, policy: NavPolicy): boolean {
-  // Only Oerba's view has frames. The setup page has none, nor the dev panel, and a stranger's may not make any.
+  // Oerba's view frames its workspaces' doors; the Browser tab's page may frame its own dev server's pages (Storybook's preview, say)
+  // and nothing else. The setup page has none, nor the dev panel's bar and preview, and a stranger's may not make any.
+  if (role === "browser") return isForwardPage(url, policy.browserPorts);
   return role === "oerba" && isOerbaFrame(url, policy);
 }
 

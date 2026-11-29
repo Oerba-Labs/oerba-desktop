@@ -14,6 +14,7 @@ export type Action =
   | { type: "forward"; owner: string; name: string; port: number }
   | { type: "simulator"; owner: string; name: string; port: number }
   | { type: "device"; udid: string }
+  | { type: "web-port"; owner: string; name: string; port: number }
   | { type: "dev-panel" }
   | { type: "forget-allowed" }
   | { type: "stop"; id: string }

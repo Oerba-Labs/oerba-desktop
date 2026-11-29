@@ -51,8 +51,20 @@ for (let i = 0; i < 3; i++) {
 });
 const stranger = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html" }).end(page("a stranger")));
 
-// A stand-in for On-Demand, for the localhost relay: it says what it was asked.
+// A stand-in for On-Demand, for the localhost relay: it says what it was asked. A workspace's port 5173 is a web dev server's, for
+// the dev panel's Browser tab: a page with a link out, a link of its own, a frame of its own and one from elsewhere, and a download.
+const webPage = `<!doctype html><title>web</title>
+<p><a id="out" href="https://example.invalid/from-browser">out</a> <a id="own" href="/two">own</a></p>
+<iframe id="mine" src="/frame" width="120" height="40"></iframe>
+<iframe id="theirs" src="https://example.invalid/frame" width="120" height="40"></iframe>`;
 const upstream = createServer((req, res) => {
+  if (String(req.headers.host).startsWith("5173--")) {
+    const path = req.url.split("?")[0];
+    if (path === "/file") { res.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment; filename=x.bin" }).end("x"); return; }
+    if (path === "/frame") { res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><p>frame</p>"); return; }
+    res.writeHead(200, { "content-type": "text/html" }).end(webPage);
+    return;
+  }
   res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ host: req.headers.host, url: req.url.split("?")[0], headers: req.headers }));
 });
 
@@ -60,7 +72,7 @@ const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(s.addr
 const [a, b, u] = [await listen(oerba), await listen(stranger), await listen(upstream)];
 
 const child = spawn(electron, [".", "--selftest", `--oerba-origin=http://127.0.0.1:${a}`, `--other-origin=http://127.0.0.1:${b}`, "--poll-ms=300", "--present-ms=400", `--relay-upstream=http://127.0.0.1:${u}`], { stdio: "inherit" });
-const killer = setTimeout(() => { console.log("smoke: killed after 90 s"); child.kill("SIGKILL"); }, 90_000);
+const killer = setTimeout(() => { console.log("smoke: killed after 120 s"); child.kill("SIGKILL"); }, 120_000);
 child.on("exit", (code) => {
   clearTimeout(killer);
   oerba.close(); stranger.close(); upstream.close();

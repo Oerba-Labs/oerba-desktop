@@ -26,7 +26,7 @@ app.enableSandbox();
 declareBundledScheme();
 app.whenReady().then(async () => {
   serveBundled(__dirname);
-  const policy: NavPolicy = { oerbaOrigin: "https://app.oerba.dev", setupUrl: SETUP_URL, updateUrl: UPDATE_URL, simbarUrl: SIMBAR_URL, simOrigin: null };
+  const policy: NavPolicy = { oerbaOrigin: "https://app.oerba.dev", setupUrl: SETUP_URL, updateUrl: UPDATE_URL, simbarUrl: SIMBAR_URL, simOrigin: null, browserPorts: [] };
   installHardening(policy);
   const win = new BrowserWindow({ width: 1100, height: 900, show: false, title: "Dev panel live run", webPreferences: { ...SAFE } });
   // Above the person's other windows, on whichever desktop they are on, without taking their keyboard: a covered window's pages
@@ -34,7 +34,7 @@ app.whenReady().then(async () => {
   win.setAlwaysOnTop(true, "floating");
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   win.showInactive();
-  const panel = new SimPanel(policy, SAFE, { window: () => win, relayout: () => undefined, choose: () => undefined, changed: () => undefined, refuse: () => null });
+  const panel = new SimPanel(policy, SAFE, { window: () => win, relayout: () => undefined, choose: () => undefined, changed: () => undefined, refuse: () => null, browse: () => undefined, ports: () => undefined, deviceTab: () => undefined, forwards: () => [] });
   try {
     await checks(panel, policy);
   } catch (e) {

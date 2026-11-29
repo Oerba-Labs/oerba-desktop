@@ -25,9 +25,10 @@ import { RelayManager } from "./relay/manager";
 import { loopbackUpstream, ONDEMAND } from "./relay/rules";
 import { desktop, external, installHardening, setRole } from "./shell/hardening";
 import { desktopToken, devPanelStateJs } from "./policy/desktoplink";
-import { SimPanel } from "./sim/panel";
+import { SimPanel, type Tab } from "./sim/panel";
+import type { WebTarget } from "./sim/webview";
 import { DeviceMemory } from "./sim/remember";
-import { onDemandPorts } from "./present/ports";
+import { onDemandPorts, wsKey } from "./present/ports";
 
 // Before anything loads: a packaged app opened with a command-line switch (a debugger port, no sandbox, no web security)
 // is being asked to run loosened, and does not start. An unpackaged run is the developer's own and is unaffected.
@@ -49,7 +50,7 @@ const config = configFrom(process.argv, app.isPackaged);
 if (!config.selftest && !app.requestSingleInstanceLock()) app.exit(0);
 app.on("second-instance", () => { showWindow(); });
 // simOrigin is set by the dev panel alone, while it shows serve-sim's preview.
-const policy: NavPolicy = { oerbaOrigin: config.oerbaOrigin, setupUrl: SETUP_URL, updateUrl: UPDATE_URL, simbarUrl: SIMBAR_URL, simOrigin: null };
+const policy: NavPolicy = { oerbaOrigin: config.oerbaOrigin, setupUrl: SETUP_URL, updateUrl: UPDATE_URL, simbarUrl: SIMBAR_URL, simOrigin: null, browserPorts: [] };
 declareBundledScheme();
 
 /** The settings every view gets. A remote page's has no preload, no Node and no <webview>. */
@@ -97,7 +98,8 @@ function restartForUpdate(): void { void (async () => { await panel?.close(); aw
 let updateWindow: UpdateWindow | null = null;
 // The localhost forwards. They dial On-Demand's names; only the self-test may put a loopback stand-in in their place, and
 // only when config.ts found an unpackaged app given --selftest (a packaged app's config never holds one).
-const relay = new RelayManager((config.relayUpstream !== null && loopbackUpstream(config.relayUpstream)) || ONDEMAND, () => presence?.redraw());
+// Each change of them redraws the menu, and tells the dev panel's Browser tab what its page may reach now.
+const relay = new RelayManager((config.relayUpstream !== null && loopbackUpstream(config.relayUpstream)) || ONDEMAND, () => { presence?.redraw(); panel?.forwardsChanged(); });
 
 /** The setup screen or Oerba's page fills the window, less the dev panel's column at the right while it is open. */
 function fit(view: WebContentsView): void {
@@ -279,6 +281,10 @@ app.whenReady().then(() => {
   panel = new SimPanel(policy, SAFE, {
     window: () => win, relayout, choose: () => { void presence?.chooseDevice(); }, changed: () => { presence?.redraw(); tellPage(); },
     refuse: () => (app.isPackaged && !app.isInApplicationsFolder() ? "Move Oerba to Applications, open it from there, and press Open in iOS Simulator again." : null),
+    browse: () => { void presence?.browse(); },
+    ports: () => { void presence?.choosePort(); },
+    deviceTab: () => { void presence?.deviceTab(); },
+    forwards: (owner, name) => relay.list().filter((f) => wsKey(f.owner, f.name) === wsKey(owner, name)).map((f) => f.local),
   });
   // Which device each workspace was last opened on: a file of the app's own, or, for the self-test, one in a scratch folder, so
   // that a run never touches the person's.
@@ -298,6 +304,13 @@ app.whenReady().then(() => {
     here: () => panel?.here ?? null,
     belongTo: (room: string | null) => panel?.belongTo(room),
     adopt: (room: string | null) => panel?.adopt(room),
+    tab: () => panel?.tab ?? "device",
+    useTab: (tab: Tab) => panel?.setTab(tab, true),
+    openWeb: () => { showWindow(); panel?.openWeb(); },
+    browseKey: () => panel?.browseKey ?? null,
+    webTarget: () => panel?.web.target ?? null,
+    showWeb: (t: WebTarget) => panel?.showWeb(t),
+    sayWeb: (status: string, loading?: boolean, label?: string) => panel?.sayWeb(status, loading, label),
   };
   presence = new Presence({ oerbaOrigin: config.oerbaOrigin, fetchFn: presentFetch, intervalMs: config.presentMs, windowShown: () => !!win && win.isVisible() && !win.isMinimized(), show: showWindow, openRoute, palette: openPalette, openUpdate: () => updateWindow?.show(), restartForUpdate, onIn: () => updater.start(), quit: () => app.quit(), relay, openLocal: (u) => external.open(u), panel: devPanel, memory, ports: config.selftest ? null : onDemandPorts(presentFetch) });
   presence.start();

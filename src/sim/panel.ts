@@ -10,16 +10,20 @@
    It is opened only by the person, from the app's own menus: after "Open in iOS Simulator" has opened the workspace's app in Expo
    Go, or by Dev Panel (0.6.1), with no app. Closing it,
    closing (hiding) the window, quitting and restarting for an update each stop serve-sim. It has had no Pop out (to Device
-   Hub) since 0.5.2: the owner had it taken off, the panel being where the phone is shown. */
+   Hub) since 0.5.2: the owner had it taken off, the panel being where the phone is shown.
+   Since 0.7.0 it has two tabs: Device, the simulator as above, and Browser, a workspace's web page through its forward
+   (src/sim/webview.ts). It opens on the tab it was left on; on Browser it starts no simulator until Device is chosen. */
 
 import { BrowserWindow, ipcMain, session, WebContentsView, type IpcMainInvokeEvent, type Menu, type WebPreferences } from "electron";
 import path from "node:path";
 import { isSimbarSender, type NavPolicy } from "../policy/navigation";
 import { refusals, setRole } from "../shell/hardening";
+import { SIZE_NAMES, WEB_BAR_HEIGHT } from "./browse";
 import { appLabel } from "./decide";
 import { workspaceKey } from "./remember";
 import { BAR_HEIGHT, panelWidth, previewRequestAllowed, previewUrl } from "./serve";
 import { SimServer, type SimServing } from "./server";
+import { freshWebState, PanelBrowser, type WebState, type WebTarget } from "./webview";
 
 /** The preview's session: named, so that every preview shares one, and without "persist:", so it is kept in memory alone. */
 export const SIM_PARTITION = "oerba-iphone-panel";
@@ -36,12 +40,22 @@ export interface PanelHooks {
       a random place) is refused: serve-sim names a library inside the app to the simulator, and a path that does not last could
       later hold something else, were serve-sim to stop without taking it out. */
   refuse(): string | null;
+  /** The Browser tab wants a page: the presence chooses the workspace's port and shows it, or says why not (0.7.0). */
+  browse(): void;
+  /** The bar's port button was pressed: the port picker is made (from what the workspace listens on) and popped. */
+  ports(): void;
+  /** The Device tab was chosen while no device is shown: the presence starts one, with the room's app where its Metro listens. */
+  deviceTab(): void;
+  /** The numbers a workspace's forwards took on this Mac now. */
+  forwards(owner: string, name: string): number[];
 }
 
 /** What the panel shows: a workspace's Metro port, by the workspace's owner and name and the port's number in the workspace. */
 export interface PanelContext { owner: string; name: string; remote: number }
 
-export interface BarState { device: string; app: string; status: string; loading: boolean }
+export type Tab = "device" | "browser";
+
+export interface BarState { device: string; app: string; status: string; loading: boolean; tab: Tab; web: WebState }
 
 /** What the bar says while the panel shows a device and no app (it was opened on its own, from the menus' Dev Panel). */
 export const NO_APP = "Start Metro in a workspace to open its app here";
@@ -51,7 +65,11 @@ export class SimPanel {
   private preview: WebContentsView | null = null;
   private udid: string | null = null;
   private ctx: PanelContext | null = null;
-  private state: BarState = { device: "iPhone", app: "", status: "", loading: false };
+  private state: BarState = { device: "iPhone", app: "", status: "", loading: false, tab: "device", web: freshWebState() };
+  /** The tab shown, kept when the panel closes: it opens on the tab it was left on, while the app runs. */
+  private tabNow: Tab = "device";
+  /** The Browser tab's page. */
+  readonly web: PanelBrowser;
   /** Whether serve-sim's page has loaded in the preview: until it has, the bar fills the column and says what is happening. */
   private previewReady = false;
   /** Each load of the preview's, so that only the latest reveals it; and its ten seconds' timer. */
@@ -73,6 +91,7 @@ export class SimPanel {
   server: SimServing = new SimServer();
 
   constructor(private readonly policy: NavPolicy, private readonly safe: WebPreferences, private readonly hooks: PanelHooks) {
+    this.web = new PanelBrowser(policy, safe, { window: () => hooks.window(), forwards: (o, n) => hooks.forwards(o, n), changed: (w) => this.putWeb(w) });
     this.server.onGone = () => this.lost();
     // The preview's session reaches serve-sim's origin and nothing else (previewRequestAllowed).
     session.fromPartition(SIM_PARTITION).webRequest.onBeforeRequest((details, callback) => {
@@ -87,7 +106,74 @@ export class SimPanel {
       if (!from(e)) return;
       if (action === "close") await this.close();
       else if (action === "devices") this.hooks.choose();
+      else if (action === "tab-device") this.setTab("device");
+      else if (action === "tab-browser") this.setTab("browser");
+      else if (action === "ports") { if (this.tabNow === "browser" && !this.aside) this.hooks.ports(); }
+      else if (action === "reload") this.web.reload();
+      else if (action === "devtools") this.web.devtools();
+      else if (typeof action === "string" && action.startsWith("size-")) {
+        const size = SIZE_NAMES.find((n) => `size-${n}` === action);
+        if (size) this.web.setSize(size);
+      }
     });
+  }
+
+  /** The tab shown. */
+  get tab(): Tab { return this.tabNow; }
+
+  /** The workspace the Browser tab is for: the panel's room, or, belonging to none, the room Oerba's page is at; null outside any. */
+  get browseKey(): string | null { return this.roomKey ?? this.page; }
+
+  /** Shows a tab. Browser asks the presence for a page where it shows none; Device, where no device is shown (the panel was opened on
+      Browser), asks it to start one. `quiet`, the presence's own, asks nothing: it is under way already. */
+  setTab(tab: Tab, quiet = false): void {
+    if (tab === this.tabNow) return;
+    this.tabNow = tab;
+    // Closed, the tab is only remembered: the panel opens on it.
+    if (!this.open) return;
+    this.layout();
+    this.put({ tab });
+    if (quiet || this.aside) return;
+    if (tab === "browser") { if (!this.web.target) this.hooks.browse(); }
+    else if (this.udid === null && !this.state.loading) this.hooks.deviceTab();
+  }
+
+  /** Opens the panel on the Browser tab, starting no simulator: what Dev Panel does when the panel was left on Browser. */
+  openWeb(): void {
+    const win = this.hooks.window();
+    if (!win) return;
+    this.tabNow = "browser";
+    this.state = { ...this.state, tab: "browser", status: "", loading: false };
+    this.openBar(win);
+    this.put({ tab: "browser" });
+    if (!this.web.target) this.hooks.browse();
+  }
+
+  /** Shows a workspace's port in the Browser tab. */
+  showWeb(t: WebTarget): void {
+    if (!this.open) return;
+    if (workspaceKey(t.owner, t.name) !== this.browseKey) return;
+    this.web.show(t);
+    this.layout();
+  }
+
+  /** Says in the Browser tab why it shows nothing, or what is under way; with a label, the port button reads it. */
+  sayWeb(status: string, loading = false, label?: string): void {
+    if (!this.open) return;
+    this.putWeb({ status, loading, ...(label !== undefined ? { label } : {}) });
+  }
+
+  /** The relay's forwards changed: the Browser tab's page may reach what its workspace has open now. */
+  forwardsChanged(): void { this.web.forwardsChanged(); }
+
+  /** The workspace the Browser tab is for may have changed (the panel moved to another room, or, belonging to none, the page did):
+      a page of another workspace goes, and the tab, if shown, asks for this one's. */
+  private browseMoved(): void {
+    if (!this.open) return;
+    const t = this.web.target;
+    if (t && workspaceKey(t.owner, t.name) === this.browseKey) return;
+    if (t) this.web.drop();
+    if (this.tabNow === "browser" && !this.aside) this.hooks.browse();
   }
 
   /** Whether the panel is open: shown, or stepped aside while Oerba's page is away from its room. */
@@ -108,6 +194,7 @@ export class SimPanel {
     this.roomKey = room;
     this.settle(was);
     if (this.open) this.hooks.changed();
+    this.browseMoved();
   }
 
   /** Oerba's page is at this room now (or none): the panel steps aside, or comes back. */
@@ -116,6 +203,8 @@ export class SimPanel {
     const was = this.aside;
     this.page = room;
     this.settle(was);
+    // Belonging to no room, the Browser tab follows the page; coming back to its room, a tab that asked for nothing while aside asks now.
+    if (this.roomKey === null || (was && !this.aside && this.tabNow === "browser" && !this.web.target)) this.browseMoved();
   }
 
   /** Open in another room, with no app: the device stays, serve-sim with it, and the bar says how to open an app here. */
@@ -142,8 +231,9 @@ export class SimPanel {
     if (!win) return;
     this.udid = udid;
     this.ctx = ctx;
-    // An app's panel is its workspace's room's; with none, it stays where it was put (Presence, toggleDevPanel and adopt).
-    if (ctx) this.belongTo(workspaceKey(ctx.owner, ctx.name));
+    // An app's panel is its workspace's room's; with none, it stays where it was put (Presence, toggleDevPanel and adopt). An app
+    // opened is shown on the Device tab.
+    if (ctx) { this.belongTo(workspaceKey(ctx.owner, ctx.name)); this.setTab("device", true); }
     const idle = ctx ? "" : NO_APP;
     if (this.bar && this.preview && this.previewReady && this.server.alive && this.server.running?.udid === udid) { this.put({ device: name, status: idle, loading: false }); return; }
     // A preview of another device, or of a serve-sim no longer running, goes first: its origin is allowed no longer.
@@ -223,16 +313,25 @@ export class SimPanel {
     this.put({ ...(device ? { device } : {}), status, loading: true });
   }
 
-  /** Lays the bar and the preview out in the right-hand column of the window. */
+  /** Lays the bar and the preview, or the Browser tab's page, out in the right-hand column of the window. */
   layout(): void {
     const win = this.hooks.window();
     if (!win || !this.bar) return;
     // Stepped aside, nothing of it is shown; its bounds are left as they were, for coming back.
     const away = this.aside;
     this.bar.setVisible(!away);
-    if (away) { this.preview?.setVisible(false); return; }
+    if (away) { this.preview?.setVisible(false); this.web.layout(null); return; }
     const [width = 0, height = 0] = win.getContentSize();
     const w = panelWidth(width);
+    if (this.tabNow === "browser") {
+      // The bar fills the column behind the page, so that its own ground is what shows beside and below a phone's or a tablet's
+      // page, and its words are seen while there is none; the simulator's picture is hidden, serve-sim going on.
+      this.bar.setBounds({ x: width - w, y: 0, width: w, height });
+      this.preview?.setVisible(false);
+      this.web.layout({ x: width - w, y: WEB_BAR_HEIGHT, width: w, height: Math.max(0, height - WEB_BAR_HEIGHT) });
+      return;
+    }
+    this.web.layout(null);
     // The bar fills the column until a preview has loaded: its page then shows the loading state, or why the panel is empty.
     this.bar.setBounds({ x: width - w, y: 0, width: w, height: this.preview && this.previewReady ? BAR_HEIGHT : height });
     this.preview?.setBounds({ x: width - w, y: BAR_HEIGHT, width: w, height: Math.max(0, height - BAR_HEIGHT) });
@@ -245,7 +344,7 @@ export class SimPanel {
     this.put({ loading: false, ...s });
   }
 
-  /** Pops the device picker just under the bar's device button. */
+  /** Pops the device picker just under the bar's device button, or the port picker under the port button. */
   popup(menu: Menu): void {
     const win = this.hooks.window();
     if (!win || !this.bar || this.aside) return;
@@ -259,6 +358,7 @@ export class SimPanel {
     this.udid = null;
     this.ctx = null;
     this.roomKey = null;
+    this.web.drop();
     this.dropPreview();
     const bar = this.bar;
     this.bar = null;
@@ -299,7 +399,12 @@ export class SimPanel {
 
   /** Records what the bar says, the workspace and app always from the panel's context, and sends it to the bar if it is there. */
   private put(s: Partial<BarState>): void {
-    this.state = { ...this.state, ...s, app: this.ctx ? appLabel(this.ctx.name, this.ctx.remote) : "" };
+    this.state = { ...this.state, ...s, app: this.ctx ? appLabel(this.ctx.name, this.ctx.remote) : "", tab: this.tabNow, web: { ...this.state.web, size: this.web.size } };
     if (this.bar && !this.bar.webContents.isDestroyed()) this.bar.webContents.send("simbar:state", this.state);
+  }
+
+  private putWeb(w: Partial<WebState>): void {
+    this.state = { ...this.state, web: { ...this.state.web, ...w } };
+    this.put({});
   }
 }

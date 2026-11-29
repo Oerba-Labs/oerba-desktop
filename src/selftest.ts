@@ -2,7 +2,7 @@
    given --selftest. It asserts from the main process, prints one line a check and exits with a status. */
 
 import http from "node:http";
-import { app, autoUpdater as squirrel, BrowserWindow, webContents, type WebContentsView, type WebPreferences } from "electron";
+import { app, autoUpdater as squirrel, BrowserWindow, session, webContents, WebContentsView, type WebPreferences } from "electron";
 import type { Config } from "./config";
 import type { NavPolicy } from "./policy/navigation";
 import type { Presence } from "./present/presence";
@@ -16,6 +16,7 @@ import { desktop, external, refusals, setRole } from "./shell/hardening";
 import { simulator, type Runner } from "./sim/run";
 import type { SimPanel } from "./sim/panel";
 import { panelWidth } from "./sim/serve";
+import { WEB_BAR_HEIGHT } from "./sim/browse";
 
 export interface Hooks {
   config: Config;
@@ -67,7 +68,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
   let consentAnswer = true;
   let duringAsk: (() => void) | null = null;
   consent.ask = async (owner, name) => { consentAsks.push(`${owner}/${name}`); duringAsk?.(); return consentAnswer; };
-  const watchdog = setTimeout(() => { console.log("FAIL smoke run timed out"); h.dropScratch(); app.exit(1); }, 60_000);
+  const watchdog = setTimeout(() => { console.log("FAIL smoke run timed out"); h.dropScratch(); app.exit(1); }, 90_000);
   try {
     const other = h.config.otherOrigin;
     if (!other) throw new Error("--other-origin is needed");
@@ -281,7 +282,8 @@ export async function runSelftest(h: Hooks): Promise<void> {
         const c2 = calls.length;
         await presence.openInSimulator("alice", "demo", 8081);
         check("the next press for that workspace uses the device it was last opened on", calls.slice(c2).some((c) => opened(c, SIM2)), calls.slice(c2).join(" | "));
-        check("the bar's buttons are the device and Close, and no Pop out", await bar.executeJavaScript("document.getElementById('popout') === null && [...document.querySelectorAll('button')].map((b) => b.id).join() === 'device,close'") === true);
+        const buttons = String(await bar.executeJavaScript("(document.getElementById('popout') === null) + ':' + [...document.querySelectorAll('button')].map((b) => b.id).join()"));
+        check("the bar's buttons are its two tabs, the device, the Browser tab's, and Close, and no Pop out", buttons === "true:tab-device,tab-browser,device,port,close,size-phone,size-tablet,size-desktop,reload,devtools", buttons);
         check("no preview was made, and none may be loaded", h.policy.simOrigin === null && !webContents.getAllWebContents().some((w) => w.getURL().startsWith("http://127.0.0.1:3200")));
         check("the bar has a bridge, and Oerba's page still has none", await bar.executeJavaScript("typeof window.oerbaSimbar === 'object'") === true && await oerba.webContents.executeJavaScript("typeof window.oerbaSimbar") === "undefined");
         await bar.executeJavaScript("document.getElementById('close').click(); 1");
@@ -439,6 +441,127 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("pressed outside any room, it belongs to none and follows the page", panel.open && panel.room === null && !panel.aside && oerba.getBounds().width === W - panelWidth(W));
         await presence.toggleDevPanel();
         check("  and closes", !panel.open);
+        // 4g'. The Browser tab (0.7.0): a workspace's web page through its forward, at a phone's, a tablet's and a desktop's size, with
+        // Reload and DevTools. It is a stranger: in a session of its own workspace's, kept in memory, with no bridge; it reaches that
+        // workspace's forwards alone, its frames and its navigation held to them, every permission and download refused. Leaving the
+        // room, the page goes; its forward stopped, it goes; closed on Browser, the panel opens there again and starts no simulator.
+        {
+          await go("#/ws/alice/demo", false);
+          presence.listening = new Map([["alice/demo", [5173, 8081]]]);
+          await presence.toggleDevPanel();
+          const barW = await nextBar("the panel's bar, for the Browser tab");
+          const s0 = started.length;
+          const k0 = calls.length;
+          await barW.executeJavaScript("document.getElementById('tab-browser').click(); 1");
+          const page = await until("the Browser tab's page", () => { const c = panel.web.contents; return c && !c.isLoading() && /^http:\/\/localhost:\d+\/$/.test(c.getURL()) ? c : null; });
+          const web = h.getRelay().list().find((f) => f.owner === "alice" && f.remote === 5173);
+          check("the Browser tab opened the workspace's web port, on its own forward, and started nothing of the simulator's", !!web && page.getURL() === `http://localhost:${web.local}/` && panel.tab === "browser" && started.length === s0 && calls.length === k0, `${page.getURL()} ${JSON.stringify(web)} ${calls.slice(k0).join(" | ")}`);
+          const words = String(await barW.executeJavaScript("document.getElementById('portname').textContent + '|' + document.getElementById('tab-browser').getAttribute('aria-selected') + '|' + document.getElementById('reload').disabled + '|' + innerHeight"));
+          const [, H2 = 0] = win.getContentSize();
+          check("the bar names the workspace and port, Browser selected, Reload ready, and fills the column behind the page", words === `demo · 5173|true|false|${H2}`, words);
+          const pb = panel.web.contents ? (panel.web as unknown as { view: WebContentsView }).view.getBounds() : null;
+          const sized = async (): Promise<string> => String(await page.executeJavaScript("innerWidth"));
+          check("at a phone's size, the page lays out 390 wide, below the bar's two rows, inside the column", await sized() === "390" && !!pb && pb.y === WEB_BAR_HEIGHT && pb.x >= W - panelWidth(W) && pb.x + pb.width <= W, `${await sized()} ${JSON.stringify(pb)}`);
+          await barW.executeJavaScript("document.getElementById('size-tablet').click(); 1");
+          await until("a tablet's size", async () => (await sized()) === "820");
+          await barW.executeJavaScript("document.getElementById('size-desktop').click(); 1");
+          await until("a desktop's size", async () => (await sized()) === "1280");
+          check("Tablet lays it out 820 wide and Desktop 1280, the pressed size shown in the bar", await barW.executeJavaScript("document.getElementById('size-desktop').getAttribute('aria-pressed')") === "true");
+          await page.executeJavaScript("window.__mark = 1; 1");
+          await barW.executeJavaScript("document.getElementById('reload').click(); 1");
+          await until("the page reloaded", async () => !page.isLoading() && (await page.executeJavaScript("typeof window.__mark")) === "undefined");
+          check("Reload loads the page again, at the size it was", await sized() === "1280");
+          await barW.executeJavaScript("document.getElementById('size-phone').click(); 1");
+          await until("a phone's size again", async () => (await sized()) === "390");
+          // A stranger: no bridge, its workspace's own session in memory, nothing of it in Oerba's or another workspace's.
+          check("the page has no bridge and no Node", await page.executeJavaScript("[typeof window.oerbaSimbar, typeof window.oerbaSetup, typeof require, typeof process].join()") === "undefined,undefined,undefined,undefined");
+          const own = session.fromPartition("oerba-browser:alice/demo");
+          check("its session is in memory alone, and not Oerba's", !page.session.isPersistent() && page.session !== session.defaultSession);
+          await page.executeJavaScript("document.cookie = 'kept=1; path=/'; localStorage.setItem('kept', '1'); 1");
+          const origin = `http://localhost:${web?.local ?? 0}`;
+          const cookieHere = (await own.cookies.get({ url: origin })).some((c) => c.name === "kept");
+          const cookieElsewhere = (await session.defaultSession.cookies.get({ url: origin })).length + (await session.fromPartition("oerba-browser:alice/other").cookies.get({ url: origin })).length;
+          const elsewhere = new WebContentsView({ webPreferences: { ...h.SAFE, partition: "oerba-browser:alice/other" } });
+          await elsewhere.webContents.loadURL(`${origin}/`).catch(() => undefined);
+          const storedElsewhere = await elsewhere.webContents.executeJavaScript("localStorage.getItem('kept')").catch(() => "unread");
+          elsewhere.webContents.close();
+          check("what the page keeps stays in its workspace's own session: neither Oerba's nor another workspace's sees it", cookieHere && cookieElsewhere === 0 && storedElsewhere === null, `${cookieHere} ${cookieElsewhere} ${String(storedElsewhere)}`);
+          // Every permission refused, and every download.
+          const r0 = refusals.total;
+          const asks = String(await page.executeJavaScript(`Promise.all([
+            new Promise((r) => navigator.geolocation.getCurrentPosition(() => r('granted'), () => r('refused'))),
+            Notification.requestPermission(),
+            navigator.mediaDevices.getUserMedia({ audio: true }).then(() => 'granted', () => 'refused'),
+            navigator.clipboard.readText().then(() => 'granted', () => 'refused'),
+          ]).then((a) => a.join())`, true));
+          const newRefusals = (): string[] => refusals.list.slice(-Math.min(refusals.list.length, refusals.total - r0));
+          check("its asks for the location, notifications, the microphone and the clipboard were each refused", asks === "refused,denied,refused,refused" && newRefusals().some((x) => x.includes("geolocation")) && newRefusals().some((x) => x.includes("media")), `${asks} | ${newRefusals().join(" ")}`);
+          const d0 = refusals.total;
+          page.downloadURL(`${origin}/file`);
+          await until("its download refused", () => refusals.total > d0 && refusals.list.slice(-3).includes("download"));
+          check("its download was cancelled", true);
+          // It reaches its own workspace's forwards alone.
+          // Started as the relay's own, not by the menu's press, which would open the system browser at it.
+          const api = await h.getRelay().start("alice", "demo", 8000);
+          const fetched = String(await page.executeJavaScript(`Promise.all([
+            fetch('http://localhost:${api?.local ?? 0}/x', { mode: 'no-cors' }).then(() => 'reached', () => 'refused'),
+            fetch(${JSON.stringify(`${h.policy.oerbaOrigin}/api/now`)}, { mode: 'no-cors' }).then(() => 'reached', () => 'refused'),
+            fetch('https://example.invalid/x', { mode: 'no-cors' }).then(() => 'reached', () => 'refused'),
+            fetch('http://localhost:1/x', { mode: 'no-cors' }).then(() => 'reached', () => 'refused'),
+          ]).then((a) => a.join())`, true));
+          check("it reaches another of its workspace's forwards, and not Oerba, the internet or another port of this Mac", fetched === "reached,refused,refused,refused" && refusals.list.some((x) => x.startsWith("browser-request:https://example.invalid")), fetched);
+          await until("the bar's count of what was refused", async () => /refused$/.test(String(await barW.executeJavaScript("document.getElementById('webstatus').textContent"))));
+          check("the bar says how many of its requests were refused", true);
+          const frames = page.mainFrame.frames.map((f) => f.url).join(" ");
+          check("its frame of its own dev server loaded, and a frame from elsewhere did not", page.mainFrame.frames.some((f) => f.url === `${origin}/frame`) && !page.mainFrame.frames.some((f) => f.url.startsWith("https://example.invalid")), frames);
+          const n0 = refusals.total;
+          void page.executeJavaScript(`location.href = ${JSON.stringify(`${h.policy.oerbaOrigin}/`)}; 1`).catch(() => undefined);
+          await until("the navigation refused", () => refusals.total > n0);
+          await sleep(300);
+          check("it cannot be sent to a page outside its workspace's forwards", page.getURL() === `${origin}/`, page.getURL());
+          // DevTools, in a window of its own, and closed again.
+          await barW.executeJavaScript("document.getElementById('devtools').click(); 1");
+          const tools = await until("DevTools open", () => (page.isDevToolsOpened() && page.devToolsWebContents && !page.devToolsWebContents.isLoading() ? page.devToolsWebContents : null));
+          check("DevTools opened for the page, and the bar shows it pressed", tools.getURL().startsWith("devtools://") && await until("the bar told", async () => (await barW.executeJavaScript("document.getElementById('devtools').getAttribute('aria-pressed')")) === "true"), tools.getURL().slice(0, 40));
+          await barW.executeJavaScript("document.getElementById('devtools').click(); 1");
+          await until("DevTools closed", () => !page.isDevToolsOpened());
+          check("pressed again, DevTools closed", true);
+          // Moved to another room, the page goes, and the tab says why; back, it is shown again on the port last shown.
+          await go("#/ws/bob/other", true);
+          check("in another room the panel is aside, the page hidden and kept", panel.aside && panel.web.target?.name === "demo");
+          await presence.devPanelFrom({ owner: "bob", name: "other" });
+          await until("the page gone", () => panel.web.target === null);
+          const why = String(await barW.executeJavaScript("document.getElementById('note').textContent"));
+          check("moved to a room that is not one of the person's running workspaces, the page went, and the tab says why", h.policy.browserPorts.length === 0 && why.startsWith("other is not running"), why);
+          await go("#/ws/alice/demo", true);
+          await presence.devPanelFrom({ owner: "alice", name: "demo" });
+          await until("alice/demo's page again", () => panel.web.target?.name === "demo" && !!panel.web.contents);
+          check("moved back, it shows alice/demo's page on the port last shown", panel.web.target?.remote === 5173 && panel.tab === "browser");
+          // Its forward stopped, the page goes.
+          const fid = h.getRelay().list().find((f) => f.owner === "alice" && f.remote === 5173)?.id ?? "";
+          await h.getRelay().stop(fid);
+          await until("the page gone with its forward", () => panel.web.target === null);
+          check("its forward stopped, the page went, and the tab says so", h.policy.browserPorts.length === 0 && String(await barW.executeJavaScript("document.getElementById('note').textContent")).includes("no longer open"));
+          // Closed on Browser, Dev Panel opens there again, on the port last shown, and starts no simulator.
+          await presence.toggleDevPanel();
+          check("closed, the page and its bar went", !panel.open && panel.web.contents === null);
+          const s1 = started.length;
+          const k1 = calls.length;
+          await presence.toggleDevPanel();
+          await until("the Browser tab's page again", () => panel.web.contents && !panel.web.contents.isLoading() ? panel.web.contents : null);
+          check("Dev Panel, left on Browser, opened there on the port last shown, and started no simulator", panel.open && panel.tab === "browser" && panel.web.target?.remote === 5173 && started.length === s1 && calls.length === k1, calls.slice(k1).join(" | "));
+          // Device, chosen with no device shown, starts one (the stand-in, which starts nothing and says why).
+          presence.listening = new Map([["alice/demo", [5173]]]);
+          const barW2 = await nextBar("the reopened panel's bar");
+          await barW2.executeJavaScript("document.getElementById('tab-device').click(); 1");
+          await until("a device started for the Device tab", () => started.length > s1);
+          check("Device, chosen with no device shown, starts one, and the page is hidden", panel.tab === "device" && started.length === s1 + 1 && !(panel.web as unknown as { view: WebContentsView | null }).view?.getVisible());
+          await presence.toggleDevPanel();
+          check("  and Dev Panel closes it", !panel.open);
+          // Left on Browser for 5's links out, where presses reach the window.
+          panel.setTab("browser", true);
+          presence.listening = new Map();
+        }
         await h.getRelay().stopAll();
         notes.length = 0;
       } finally {
@@ -593,6 +716,43 @@ export async function runSelftest(h: Hooks): Promise<void> {
       await sleep(300);
       check("an ask with no press, and one not of the shape, were refused", desktopAsks.length === 1 && refusals.has("desktop:gesture") && refusals.has("desktop:refused"), refusals.list.slice(-6).join(" "));
       check("Oerba's page sees the app's name in its User-Agent", /\bOerbaDesktop\/\d+\.\d+\.\d+\b/.test(String(await oerba.webContents.executeJavaScript("navigator.userAgent"))));
+      // The Browser tab's links (0.7.0), here where presses reach the window: a press on a link out of its page opens the system
+      // browser, the page staying; a script's, with no press, opens nothing; a link of its own dev server is followed in the tab.
+      {
+        const panelB = h.getPanel();
+        if (!panelB) throw new Error("no panel");
+        presence.listening = new Map([["alice/demo", [5173]]]);
+        await oerba.webContents.executeJavaScript(`location.hash = "#/ws/alice/demo"; 1`);
+        await until("Oerba's page in alice/demo's room", () => panelB.here === "alice/demo");
+        await presence.toggleDevPanel();
+        const page = await until("the Browser tab's page, for its links", () => { const c = panelB.web.contents; return c && !c.isLoading() && /^http:\/\/localhost:\d+\/$/.test(c.getURL()) ? c : null; });
+        check("Dev Panel opened on the Browser tab it was left on, and started no simulator", panelB.tab === "browser" && panelB.device === null && panelB.web.target?.remote === 5173);
+        const at = page.getURL();
+        page.focus();
+        await sleep(400);
+        const clickIn = async (id: string): Promise<void> => {
+          const z = page.getZoomFactor();
+          const [cx, cy] = (await page.executeJavaScript(`(() => { const b = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()`)) as [number, number];
+          const x = Math.round(cx * z), y = Math.round(cy * z);
+          page.sendInputEvent({ type: "mouseMove", x, y });
+          page.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
+          page.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
+          await sleep(500);
+        };
+        const o0 = opened.length;
+        await clickIn("out");
+        check("a press on a link out of the Browser tab's page opened the system browser, and the page stayed", opened.slice(o0).join() === "https://example.invalid/from-browser" && page.getURL() === at, `${opened.slice(o0).join(" ")} ${page.getURL()} | ${refusals.list.slice(-4).join(" ")}`);
+        await sleep(2200);
+        await page.executeJavaScript("location.href = 'https://example.invalid/browser-no-press'; 1").catch(() => undefined);
+        await sleep(300);
+        check("a script's link out of it, with no press, opened nothing", opened.length === o0 + 1 && page.getURL() === at, opened.slice(o0).join(" "));
+        await clickIn("own");
+        await until("its own link followed", () => page.getURL() === `${at}two` && !page.isLoading());
+        check("a link of its own dev server is followed in the tab, at the size it was", String(await page.executeJavaScript("innerWidth")) === "390");
+        await presence.toggleDevPanel();
+        await h.getRelay().stopAll();
+        presence.listening = new Map();
+      }
     } finally {
       external.open = realOpen;
     }

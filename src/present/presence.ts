@@ -17,7 +17,9 @@ import { describe, expoHint, METRO_PORTS, pickerGroups, runtimeLabel } from "../
 import { listDevices, OnePress, openInSimulator, quitExpoGo, readyDevice, simulator } from "../sim/run";
 import { upstreamName } from "../relay/rules";
 import { workspaceKey, type DeviceMemory } from "../sim/remember";
-import type { PanelContext } from "../sim/panel";
+import type { PanelContext, Tab } from "../sim/panel";
+import { defaultWebPort, webLabel, webPorts } from "../sim/browse";
+import { CHOOSE_PORT, type WebTarget } from "../sim/webview";
 import { admitOffers, freshPortMemory, metroOffers, wsKey, type Offer, type PortsReader, type Reading } from "./ports";
 
 /** What the presence asks of the dev panel (src/sim/panel.ts). */
@@ -44,6 +46,20 @@ export interface PanelDeps {
   belongTo(room: string | null): void;
   /** Open in another room, moved here with no app in it. */
   adopt(room: string | null): void;
+  /** The tab shown (0.7.0): Device, the simulator; Browser, a workspace's web page. Kept while the panel is closed. */
+  tab(): Tab;
+  /** Shows a tab, or, closed, makes it the one the panel opens on, asking nothing: the presence's own press is under way. */
+  useTab(tab: Tab): void;
+  /** Opens the panel on the Browser tab, starting no simulator. */
+  openWeb(): void;
+  /** The workspace the Browser tab is for (`owner/name`): the panel's room, or the page's while it belongs to none; else null. */
+  browseKey(): string | null;
+  /** The workspace and port the Browser tab shows, or null. */
+  webTarget(): WebTarget | null;
+  /** Shows a workspace's port in the Browser tab, if the tab is still that workspace's. */
+  showWeb(t: WebTarget): void;
+  /** Says in the Browser tab why it shows nothing, or what is under way; with a label, its port button reads it. */
+  sayWeb(status: string, loading?: boolean, label?: string): void;
 }
 
 export interface Deps {
@@ -104,6 +120,12 @@ export class Presence {
   dockMenu: MenuItem[] = [];
   private update: { version: string; ready: boolean } | null = null;
   private readonly simPress = new OnePress();
+  /** The Browser tab's presses, one at a time, apart from the simulator's: a page opens while a device boots. */
+  private readonly webPress = new OnePress();
+  /** The ports the last port picker offered, and for which workspace: a choice is held to them. */
+  private webChoices: { key: string; ports: number[] } | null = null;
+  /** The port each workspace was last shown on in the Browser tab, by `owner/name`, while the app runs. */
+  private readonly lastWeb = new Map<string, number>();
   private hinted = false;
   /** Counts Forgets: a question answered after one was pressed while it was open is taken as Not Now. */
   private forgets = 0;
@@ -313,6 +335,8 @@ export class Presence {
         this.d.memory.allow(owner, name);
         this.render();
       }
+      // An app opened is seen on the Device tab, the panel left on Browser included.
+      panel?.useTab("device");
       // The panel is the workspace room's (0.6.4). Opened from the menu bar or an offer, away from that room, Oerba's page is taken
       // there first, so that the app does not open into a panel that at once steps aside.
       const room = workspaceKey(owner, name);
@@ -409,17 +433,113 @@ export class Presence {
     if (!panel) return;
     if (panel.isOpen()) { await panel.close(); this.render(); return; }
     panel.belongTo(room === undefined ? panel.here() : room);
-    await this.simPress.run(async () => {
-      // The panel opens at once, saying what is under way; a boot can take a minute.
-      const last = this.d.memory.getPanel();
-      panel.loading(`Starting ${last?.name ?? "a simulator"}…`, last?.name ?? null);
-      const r = await readyDevice(simulator.run, last?.udid ?? null);
-      if (r.kind !== "ready") { const words = describe({ kind: r.kind }); panel.say(clean(`${words.title}. ${words.body}`, 200)); return; }
-      const seen = { udid: r.device.udid, name: clean(r.device.name, 60) || "iPhone" };
-      this.d.memory.setPanel(seen);
-      await panel.show(seen.udid, seen.name, null);
-    });
+    // Left on the Browser tab, it opens there and starts no simulator: Device starts one when it is chosen.
+    if (panel.tab() === "browser") { panel.openWeb(); this.render(); return; }
+    await this.simPress.run(() => this.startDevice(panel));
     this.render();
+  }
+
+  /** The device the panel last showed, else a booted iPhone, else the first iPhone of the newest runtime, booted, and shown with no
+      app. The panel opens at once, saying what is under way; a boot can take a minute. Run within a simulator press. */
+  private async startDevice(panel: PanelDeps): Promise<void> {
+    const last = this.d.memory.getPanel();
+    panel.loading(`Starting ${last?.name ?? "a simulator"}…`, last?.name ?? null);
+    const r = await readyDevice(simulator.run, last?.udid ?? null);
+    if (r.kind !== "ready") { const words = describe({ kind: r.kind }); panel.say(clean(`${words.title}. ${words.body}`, 200)); return; }
+    const seen = { udid: r.device.udid, name: clean(r.device.name, 60) || "iPhone" };
+    this.d.memory.setPanel(seen);
+    await panel.show(seen.udid, seen.name, null);
+  }
+
+  /** The person's running workspace of a key (`owner/name`), as /api/now last said. */
+  private runningOf(key: string | null): { owner: string; name: string; status: string } | undefined {
+    return key === null ? undefined : this.now?.workspaces.find((x) => x.status === "running" && workspaceKey(x.owner, x.name) === key);
+  }
+
+  /** The Device tab chosen while the panel shows no device (it was opened on Browser): the room's app where its Metro listens, as
+      the room's Dev Panel button opens it, else a device alone, as Dev Panel opens one. */
+  async deviceTab(): Promise<void> {
+    const panel = this.d.panel;
+    if (!panel?.isOpen() || panel.tab() !== "device" || panel.device() !== null) return;
+    const w = this.runningOf(panel.browseKey());
+    const port = w ? METRO_PORTS.find((p) => this.listening.get(wsKey(w.owner, w.name))?.includes(p)) : undefined;
+    if (w && port !== undefined) await this.openInSimulator(w.owner, w.name, port);
+    else await this.simPress.run(() => this.startDevice(panel));
+    // Not Now to running the workspace's code here: nothing started, and the bar says what may be done.
+    if (panel.isOpen() && panel.tab() === "device" && panel.device() === null && !this.simPress.running) panel.say("Choose a device above to start one.");
+    this.render();
+  }
+
+  /** The Browser tab wants a page: the workspace it is for (the panel's room), on the port last shown for it, else the first web
+      port it listens on, its forward started and its page shown; or why not, in the tab. The person is not asked first, as before the
+      simulator: the page runs in a view of its own that reaches its workspace's forwards alone, and nothing of this Mac's. */
+  async browse(): Promise<void> {
+    const panel = this.d.panel;
+    if (!panel?.isOpen() || panel.tab() !== "browser" || panel.webTarget() !== null) return;
+    const key = panel.browseKey();
+    if (key === null) { panel.sayWeb("Open a workspace's room in Oerba to see its web pages here.", false, CHOOSE_PORT); return; }
+    const w = this.runningOf(key);
+    if (!w) { panel.sayWeb(clean(`${key.split("/")[1] ?? key} is not running. Start it in Oerba, then choose its port above.`, 200), false, CHOOSE_PORT); return; }
+    const known = this.listening.get(wsKey(w.owner, w.name));
+    const offered = webPorts(known ?? null).filter((p) => upstreamName(p, w.name, w.owner) !== null);
+    const port = defaultWebPort(offered, known !== undefined, this.lastWeb.get(key));
+    if (port === null) {
+      panel.sayWeb(clean(known !== undefined ? `Nothing in ${w.name} is listening for a browser yet. Start its dev server (npm run dev, say), then choose its port above.` : `Choose ${w.name}'s port above.`, 200), false, CHOOSE_PORT);
+      return;
+    }
+    await this.openWeb(w.owner, w.name, port);
+  }
+
+  /** Shows a workspace's port in the Browser tab: its forward started where it is not running, then its page. A press while one is
+      under way is let go. */
+  async openWeb(owner: string, name: string, remote: number): Promise<void> {
+    const panel = this.d.panel;
+    const key = workspaceKey(owner, name);
+    if (!panel || key === null) return;
+    await this.webPress.run(async () => {
+      if (!panel.isOpen() || panel.browseKey() !== key) return;
+      panel.sayWeb(clean(`Opening ${name}'s ${remote}…`, 120), true, webLabel(name, remote));
+      const f = await this.d.relay.tryStart(owner, name, remote);
+      this.render();
+      // Closed, or moved to another workspace, meanwhile: the forward stays, as Open on localhost leaves it, and nothing is shown.
+      if (!panel.isOpen() || panel.browseKey() !== key) return;
+      if ("why" in f) { panel.sayWeb(clean(`Could not open ${name}'s ${remote}: ${f.why}.`, 200), false, webLabel(name, remote)); return; }
+      this.lastWeb.set(key, remote);
+      panel.showWeb({ owner, name, remote, local: f.info.local });
+    });
+  }
+
+  /** The Browser tab's port picker: the ports its workspace listens on, web servers first (src/sim/browse.ts, webPorts), the one shown
+      ticked; the usual ones where On-Demand has not said. Popped under the bar's port button. */
+  async choosePort(): Promise<void> {
+    const panel = this.d.panel;
+    if (!panel?.isOpen() || panel.tab() !== "browser") return;
+    const key = panel.browseKey();
+    const w = this.runningOf(key);
+    const items: MenuItem[] = [];
+    this.webChoices = null;
+    if (!w || key === null) items.push({ label: key === null ? "Open a workspace's room in Oerba first" : "This workspace is not running", enabled: false });
+    else {
+      const known = this.listening.get(wsKey(w.owner, w.name));
+      const offered = webPorts(known ?? null).filter((p) => upstreamName(p, w.name, w.owner) !== null);
+      this.webChoices = { key, ports: offered };
+      const shown = panel.webTarget();
+      items.push({ label: clean(known !== undefined ? `Listening in ${w.name}` : `Usual ports (${w.name} has not said what listens)`, 80), enabled: false });
+      for (const p of offered) {
+        const ticked = shown !== null && shown.remote === p && workspaceKey(shown.owner, shown.name) === key;
+        items.push({ label: METRO_PORTS.includes(p) ? `${p}  Metro` : String(p), kind: "checkbox", checked: ticked, action: { type: "web-port", owner: w.owner, name: w.name, port: p } });
+      }
+      if (offered.length === 0) items.push({ label: "Nothing is listening yet: start its dev server", enabled: false });
+    }
+    panel.popup(Menu.buildFromTemplate(items.map((m) => this.toNative(m))));
+  }
+
+  /** A port chosen in the Browser tab's picker: one the last picker offered, for the workspace the tab is for, or nothing. */
+  async pickWebPort(owner: string, name: string, port: number): Promise<void> {
+    const panel = this.d.panel;
+    const key = workspaceKey(owner, name);
+    if (!panel?.isOpen() || key === null || panel.browseKey() !== key || this.webChoices?.key !== key || !this.webChoices.ports.includes(port)) return;
+    await this.openWeb(owner, name, port);
   }
 
   /** The Dev Panel button of Oerba's page (src/policy/desktoplink.ts), pressed in a workspace's room or elsewhere: closes the panel
@@ -435,9 +555,12 @@ export class Presence {
     // room whose Metro listens opens that app there (0.6.3: it closed the panel, and a second press was needed); open with an app,
     // a press closes it. In another room, a press moves it here: that room's app, where its Metro listens; else the device alone.
     // A press that names no room (no room's button sends one) is the panel's own, wherever it is.
+    // The panel keeps the tab it was left on (0.7.0). On Device, as above. On Browser, a press in its own room closes it, and in
+    // another room moves it there, to that room's web page; closed, it opens there, starting no simulator (toggleDevPanel).
+    const onDevice = panel.tab() === "device";
     const ours = panel.isOpen() && (mine === null || panel.room() === null || panel.room() === mine);
-    if (ours && !(w && port !== undefined && panel.context() === null)) { await panel.close(); this.render(); return; }
-    if (w && port !== undefined) { await this.openInSimulator(w.owner, w.name, port); return; }
+    if (ours && !(onDevice && w && port !== undefined && panel.context() === null)) { await panel.close(); this.render(); return; }
+    if (onDevice && w && port !== undefined) { await this.openInSimulator(w.owner, w.name, port); return; }
     // Not while a press runs: its app, arriving after, would take the panel back to its own room behind the person's back.
     if (panel.isOpen()) { if (this.simPress.running) return; panel.adopt(mine); this.render(); return; }
     await this.toggleDevPanel(mine);
@@ -477,6 +600,7 @@ export class Presence {
     else if (a.type === "forward") void this.startForward(a.owner, a.name, a.port);
     else if (a.type === "simulator") void this.openInSimulator(a.owner, a.name, a.port);
     else if (a.type === "device") void this.pickDevice(a.udid);
+    else if (a.type === "web-port") void this.pickWebPort(a.owner, a.name, a.port);
     else if (a.type === "dev-panel") void this.toggleDevPanel();
     else if (a.type === "forget-allowed") void this.forgetAllowed();
     else if (a.type === "stop") void this.d.relay.stop(a.id).then(() => this.render());

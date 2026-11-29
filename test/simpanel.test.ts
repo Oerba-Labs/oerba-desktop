@@ -66,7 +66,7 @@ test("the preview's address and origin", () => {
 });
 
 test("the panel's views go only where they are for, and make no frames", () => {
-  const policy: NavPolicy = { oerbaOrigin: "https://app.oerba.dev", setupUrl: "oerba-app://app/setup/setup.html", updateUrl: "oerba-app://app/update/update.html", simbarUrl: SIMBAR_URL, simOrigin: null };
+  const policy: NavPolicy = { oerbaOrigin: "https://app.oerba.dev", setupUrl: "oerba-app://app/setup/setup.html", updateUrl: "oerba-app://app/update/update.html", simbarUrl: SIMBAR_URL, simOrigin: null, browserPorts: [] };
   assert.equal(navigationAllowed(SIMBAR_URL, true, "simbar", policy), true);
   assert.equal(navigationAllowed("https://app.oerba.dev/", true, "simbar", policy), false);
   assert.equal(navigationAllowed("http://127.0.0.1:3200/", true, "simulator", policy), false, "no preview yet");
@@ -121,11 +121,14 @@ test("with the panel, the sequence does not open Device Hub, and says which devi
   assert.ok(!calls.some((c) => c.startsWith("/usr/bin/open ")), calls.join("\n"));
 });
 
-test("the panel's bar offers the device button and Close: no Pop out, in its page, its script or its bridge (taken off in 0.5.2)", () => {
+test("the panel's bar offers its two tabs, the device and port buttons, the Browser tab's, and Close: no Pop out, in its page, its script or its bridge (taken off in 0.5.2)", () => {
   const page = readFileSync("static/simbar.html", "utf8");
-  assert.deepEqual([...page.matchAll(/<button\b[^>]*\bid="([^"]+)"/g)].map((m) => m[1]), ["device", "close"]);
-  // The bridge carries the two actions and no device: the picker is made in the main process from simctl's own list.
-  assert.ok(/act: \(action: "devices" \| "close"\)/.test(readFileSync("src/preload-simbar.ts", "utf8")));
+  assert.deepEqual([...page.matchAll(/<button\b[^>]*\bid="([^"]+)"/g)].map((m) => m[1]), ["tab-device", "tab-browser", "device", "port", "close", "size-phone", "size-tablet", "size-desktop", "reload", "devtools"]);
+  // The bridge carries the bar's fixed words and no device or port: the pickers are made in the main process, from simctl's own list
+  // and from what the workspace listens on.
+  const preload = readFileSync("src/preload-simbar.ts", "utf8");
+  assert.ok(/act: \(action: Action\)/.test(preload) && /ACTIONS\.includes\(action\) \? action : ""/.test(preload));
+  assert.match(preload, /const ACTIONS: readonly string\[\] = \["devices", "close", "tab-device", "tab-browser", "ports", "reload", "devtools", "size-phone", "size-tablet", "size-desktop"\];/);
   for (const f of ["static/simbar.html", "src/renderer/simbar.ts", "src/preload-simbar.ts", "src/sim/panel.ts"]) {
     assert.ok(!/"popout"|popOut\(/.test(readFileSync(f, "utf8")), f);
   }
