@@ -14,7 +14,11 @@
 #      (-t install) on the dmg; xcrun stapler validate on the app and the dmg; every fuse read back from the app is as
 #      configured; the dev panel's helper (Resources/serve-sim) is as staged and each binary in it signed by the app's team;
 #      and the packed app.asar holds none of the self-test's strings;
-#   6. refuses to start without release-notes/v<version>.md, written by hand, which is the release's notes; and prints each file's SHA-256 (after stapling), latest-mac.yml, and the command that makes the GitHub release.
+#   6. refuses to start without release-notes/v<version>.md, written by hand, which is the release's notes; and prints each file's SHA-256 (after stapling), latest-mac.yml, and the command that makes the GitHub release;
+#   7. copies the stapled, verified dmg to release/Oerba-arm64.dmg, a name that is the same in every release, and names it in
+#      that command too: oerba.dev's Download for Mac is releases/latest/download/Oerba-arm64.dmg, which GitHub answers with
+#      the file of that name in the newest release, so a release without one leaves the page's button answering 404. Its
+#      SHA-256 is printed beside the versioned dmg's, and the two must match.
 #
 # What it will not do: publish anything, create a tag or a release, upload to GitHub or push; it runs electron-builder with
 # --publish never. Apple is contacted by notarytool alone, for the notarisation of this build's app and dmg.
@@ -80,8 +84,13 @@ work="$(mktemp -d)"
 assert_no_selftest "$app" "$work" || { rm -rf "$work"; fail "the self-test, tests or sources are in app.asar."; }
 rm -rf "$work"
 
-echo "== files, after stapling"
-( cd release && shasum -a 256 "Oerba-$version-arm64.dmg" "Oerba-$version-arm64-mac.zip" "Oerba-$version-arm64-mac.zip.blockmap" latest-mac.yml )
+# The public page's download: the same dmg under a name that never changes, made only now that it is stapled and verified.
+fixed="release/Oerba-arm64.dmg"
+cp "$dmg" "$fixed"
+cmp -s "$dmg" "$fixed" || fail "$fixed is not the same bytes as $dmg."
+
+echo "== files, after stapling (the two dmgs are one file under two names)"
+( cd release && shasum -a 256 "Oerba-$version-arm64.dmg" Oerba-arm64.dmg "Oerba-$version-arm64-mac.zip" "Oerba-$version-arm64-mac.zip.blockmap" latest-mac.yml )
 echo "== latest-mac.yml"
 cat release/latest-mac.yml
 
@@ -92,8 +101,10 @@ The notes, written in the repository: $notes
 Then, as a DRAFT release (read it on GitHub, then publish it there):
 
   gh release create $tag \\
-    $dmg $zip \\
+    $dmg $fixed $zip \\
     $zip.blockmap release/latest-mac.yml \\
     --target $commit --draft --title "Oerba Desktop $version" --notes-file $notes
+
+$fixed is the one oerba.dev's Download for Mac fetches from the newest release: leave it in.
 
 MSG
