@@ -496,7 +496,7 @@ export class Presence {
     const panel = this.d.panel;
     const key = workspaceKey(owner, name);
     if (!panel || key === null) return;
-    await this.webPress.run(async () => {
+    const done = await this.webPress.run(async () => {
       if (!panel.isOpen() || panel.browseKey() !== key) return;
       panel.sayWeb(clean(`Opening ${name}'s ${remote}…`, 120), true, webLabel(name, remote));
       const f = await this.d.relay.tryStart(owner, name, remote);
@@ -507,6 +507,8 @@ export class Presence {
       this.lastWeb.set(key, remote);
       panel.showWeb({ owner, name, remote, local: f.info.local });
     });
+    // Moved to another room while this press ran, whose own ask was let go meanwhile: that room's page is shown now.
+    if (done.ran && panel.isOpen() && panel.tab() === "browser" && panel.webTarget() === null && panel.browseKey() !== key) await this.browse();
   }
 
   /** The Browser tab's port picker: the ports its workspace listens on, web servers first (src/sim/browse.ts, webPorts), the one shown

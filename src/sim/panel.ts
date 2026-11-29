@@ -111,6 +111,7 @@ export class SimPanel {
       else if (action === "ports") { if (this.tabNow === "browser" && !this.aside) this.hooks.ports(); }
       else if (action === "reload") this.web.reload();
       else if (action === "devtools") this.web.devtools();
+      else if (action === "open-link") this.web.openHeld();
       else if (typeof action === "string" && action.startsWith("size-")) {
         const size = SIZE_NAMES.find((n) => `size-${n}` === action);
         if (size) this.web.setSize(size);

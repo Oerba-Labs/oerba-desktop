@@ -7,12 +7,15 @@ import { LinkOutGate } from "../policy/linkout";
 import { externalTarget, isOerbaPage, navigationAllowed, openDecision, type NavPolicy, type Role } from "../policy/navigation";
 import { RefusalLog } from "../policy/refusals";
 import { deviceAllowed, DEVICE_EVENTS, permissionAllowed } from "../policy/permissions";
-import { isForwardPage } from "../sim/browse";
 
 /** What was refused: the newest 200, and a count of all. Read by the self-test. */
 export const refusals = new RefusalLog(200);
 /** How a link leaves for the system browser. The self-test replaces it with a recorder; nothing else does. */
 export const external = { open: (url: string): void => { void shell.openExternal(url); } };
+/** A link out of the dev panel's Browser tab's page (0.7.0): never opened from the page, since its page is a workspace's code and a
+    press in it is no sign the person chose the link (the page can turn any click into one); held instead, for the bar, where the
+    person's own press on the link's host opens it. The Browser tab sets `hold`. */
+export const browserLinks = { hold: (_wc: WebContents, _url: string): void => undefined };
 /** What Oerba's own page asked of the app by its own scheme (src/policy/desktoplink.ts), once the gate let it: main sets
     `devPanel`. `key` is this run's, which main gives to Oerba's own top frame alone, and which an ask must carry. */
 export const desktop = { devPanel: (_workspace: DesktopAsk["workspace"]): void => undefined, key: newDesktopKey() };
@@ -25,13 +28,6 @@ const sameFrame = (a: WebFrameMain | null | undefined, b: WebFrameMain | null | 
 /** Whether the frame is the top frame of an Oerba view showing one of Oerba's own pages. */
 const isOerbaTop = (wc: WebContents, frame: WebFrameMain | null | undefined, policy: NavPolicy): boolean =>
   roleOf(wc) === "oerba" && sameFrame(frame, wc.mainFrame) && isOerbaPage(wc.mainFrame.url, policy);
-/** Whether the frame is the top frame of the dev panel's Browser tab showing a page of its workspace's own forwards (0.7.0). */
-const isBrowserTop = (wc: WebContents, frame: WebFrameMain | null | undefined, policy: NavPolicy): boolean =>
-  roleOf(wc) === "browser" && sameFrame(frame, wc.mainFrame) && isForwardPage(wc.mainFrame.url, policy.browserPorts);
-/** Whether a link out may be asked from this frame at all: the top frame of Oerba's own page, or of the Browser tab's. The link-out
-    gate's other rules (a press just before, a few a minute) hold for both; a frame inside either never may. */
-const mayLinkOut = (wc: WebContents, frame: WebFrameMain | null | undefined, policy: NavPolicy): boolean =>
-  isOerbaTop(wc, frame, policy) || isBrowserTop(wc, frame, policy);
 const roles = new Map<number, Role>();
 
 export const setRole = (wc: WebContents, role: Role): void => { roles.set(wc.id, role); };
@@ -71,6 +67,11 @@ function refuseChooser(target: Session | WebContents, name: string): void {
 
 const originOf = (url: string): string => { try { return new URL(url).origin; } catch { return ""; } };
 
+function hold(wc: WebContents, url: string): void {
+  refusals.push("linkout:held");
+  browserLinks.hold(wc, url);
+}
+
 function linkOut(wc: WebContents, fromTop: boolean, url: string): void {
   const verdict = gateOf(wc).decide(fromTop, Date.now());
   if (verdict === "open") external.open(url);
@@ -94,13 +95,14 @@ export function installHardening(policy: NavPolicy): void {
     };
     wc.on("will-frame-navigate", (event) => {
       guard(event, "navigate");
-      // A plain link out of Oerba's page, or of the Browser tab's (anywhere but its workspace's forwards), in its own frame, goes to
-      // the browser if it is https; the page itself stays. Only when that top frame asked, just after a press: a frame inside it
-      // never opens the browser.
+      // A plain link out of Oerba's page, in its own frame, goes to the browser if it is https; the page itself stays.
+      // Only when Oerba's own top frame asked, just after a press: a frame inside it never opens the browser.
+      // One out of the Browser tab's page (anywhere but its workspace's forwards) is held for the bar, and opened only from there.
       const role = roleOf(wc);
       if (event.defaultPrevented && event.isMainFrame && !event.isSameDocument && (role === "oerba" || role === "browser")) {
         const target = externalTarget(event.url);
-        if (target !== null) linkOut(wc, mayLinkOut(wc, event.initiator, policy), target);
+        if (target !== null && role === "browser") hold(wc, target);
+        else if (target !== null) linkOut(wc, isOerbaTop(wc, event.initiator, policy), target);
       }
     });
     wc.on("will-redirect", (event) => guard(event, "redirect"));
@@ -121,7 +123,8 @@ export function installHardening(policy: NavPolicy): void {
         return { action: "deny" };
       }
       const d = openDecision(url);
-      if (d.external !== null) linkOut(wc, mayLinkOut(wc, wc.focusedFrame, policy), d.external);
+      if (d.external !== null && roleOf(wc) === "browser") hold(wc, d.external);
+      else if (d.external !== null) linkOut(wc, isOerbaTop(wc, wc.focusedFrame, policy), d.external);
       else refusals.push("open:refused");
       return { action: d.action };
     });

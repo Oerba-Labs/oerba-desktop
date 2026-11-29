@@ -123,12 +123,12 @@ test("with the panel, the sequence does not open Device Hub, and says which devi
 
 test("the panel's bar offers its two tabs, the device and port buttons, the Browser tab's, and Close: no Pop out, in its page, its script or its bridge (taken off in 0.5.2)", () => {
   const page = readFileSync("static/simbar.html", "utf8");
-  assert.deepEqual([...page.matchAll(/<button\b[^>]*\bid="([^"]+)"/g)].map((m) => m[1]), ["tab-device", "tab-browser", "device", "port", "close", "size-phone", "size-tablet", "size-desktop", "reload", "devtools"]);
+  assert.deepEqual([...page.matchAll(/<button\b[^>]*\bid="([^"]+)"/g)].map((m) => m[1]), ["tab-device", "tab-browser", "device", "port", "held", "close", "size-phone", "size-tablet", "size-desktop", "reload", "devtools"]);
   // The bridge carries the bar's fixed words and no device or port: the pickers are made in the main process, from simctl's own list
   // and from what the workspace listens on.
   const preload = readFileSync("src/preload-simbar.ts", "utf8");
   assert.ok(/act: \(action: Action\)/.test(preload) && /ACTIONS\.includes\(action\) \? action : ""/.test(preload));
-  assert.match(preload, /const ACTIONS: readonly string\[\] = \["devices", "close", "tab-device", "tab-browser", "ports", "reload", "devtools", "size-phone", "size-tablet", "size-desktop"\];/);
+  assert.match(preload, /const ACTIONS: readonly string\[\] = \["devices", "close", "tab-device", "tab-browser", "ports", "reload", "devtools", "size-phone", "size-tablet", "size-desktop", "open-link"\];/);
   for (const f of ["static/simbar.html", "src/renderer/simbar.ts", "src/preload-simbar.ts", "src/sim/panel.ts"]) {
     assert.ok(!/"popout"|popOut\(/.test(readFileSync(f, "utf8")), f);
   }

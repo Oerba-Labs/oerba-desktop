@@ -1,6 +1,7 @@
 /* The Electron smoke run (npm run smoke). It is reached only from main.ts, only when config.ts found an unpackaged app
    given --selftest. It asserts from the main process, prints one line a check and exits with a status. */
 
+import dgram from "node:dgram";
 import http from "node:http";
 import { app, autoUpdater as squirrel, BrowserWindow, session, webContents, WebContentsView, type WebPreferences } from "electron";
 import type { Config } from "./config";
@@ -283,7 +284,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         await presence.openInSimulator("alice", "demo", 8081);
         check("the next press for that workspace uses the device it was last opened on", calls.slice(c2).some((c) => opened(c, SIM2)), calls.slice(c2).join(" | "));
         const buttons = String(await bar.executeJavaScript("(document.getElementById('popout') === null) + ':' + [...document.querySelectorAll('button')].map((b) => b.id).join()"));
-        check("the bar's buttons are its two tabs, the device, the Browser tab's, and Close, and no Pop out", buttons === "true:tab-device,tab-browser,device,port,close,size-phone,size-tablet,size-desktop,reload,devtools", buttons);
+        check("the bar's buttons are its two tabs, the device, the Browser tab's, and Close, and no Pop out", buttons === "true:tab-device,tab-browser,device,port,held,close,size-phone,size-tablet,size-desktop,reload,devtools", buttons);
         check("no preview was made, and none may be loaded", h.policy.simOrigin === null && !webContents.getAllWebContents().some((w) => w.getURL().startsWith("http://127.0.0.1:3200")));
         check("the bar has a bridge, and Oerba's page still has none", await bar.executeJavaScript("typeof window.oerbaSimbar === 'object'") === true && await oerba.webContents.executeJavaScript("typeof window.oerbaSimbar") === "undefined");
         await bar.executeJavaScript("document.getElementById('close').click(); 1");
@@ -496,6 +497,43 @@ export async function runSelftest(h: Hooks): Promise<void> {
           ]).then((a) => a.join())`, true));
           const newRefusals = (): string[] => refusals.list.slice(-Math.min(refusals.list.length, refusals.total - r0));
           check("its asks for the location, notifications, the microphone and the clipboard were each refused", asks === "refused,denied,refused,refused" && newRefusals().some((x) => x.includes("geolocation")) && newRefusals().some((x) => x.includes("media")), `${asks} | ${newRefusals().join(" ")}`);
+          // Nor may it take the screen or the pointer, each asked with a press of its own.
+          const f0 = refusals.total;
+          const within = (p: string): string => `Promise.race([${p}, new Promise((r) => setTimeout(() => r('no answer'), 2000))])`;
+          page.focus();
+          const full = String(await page.executeJavaScript(within("document.documentElement.requestFullscreen().then(() => 'entered', (e) => 'refused ' + e.name)"), true));
+          const lock = String(await page.executeJavaScript(within("Promise.resolve().then(() => document.body.requestPointerLock()).then(() => new Promise((r) => setTimeout(r, 300))).then(() => (document.pointerLockElement ? 'locked' : 'refused'), (e) => 'refused ' + e.name)"), true));
+          await sleep(300);
+          const taken = String(await page.executeJavaScript("[!!document.fullscreenElement, !!document.pointerLockElement].join()"));
+          const fullAsks = refusals.list.slice(-Math.min(refusals.list.length, refusals.total - f0)).join(" ");
+          // Chromium leaves a refused fullscreen's promise unanswered; what holds is that the app refused it and nothing was taken.
+          check("it may not take the screen or the pointer: fullscreen and the pointer's lock refused", full !== "entered" && lock !== "locked" && /permission:fullscreen/.test(fullAsks) && taken === "false,false" && !win.isFullScreen(), `${full} ${lock} ${taken} ${win.isFullScreen()} | ${fullAsks}`);
+          if (win.isFullScreen()) win.setFullScreen(false);
+          await page.executeJavaScript("if (document.fullscreenElement) document.exitFullscreen(); document.exitPointerLock(); 1").catch(() => undefined);
+          // WebRTC sends nothing to an address the page names (a STUN server's over UDP, a TURN server's over TCP): it is not a request,
+          // and the filter never sees it. Chromium's default, with no fence, set for a moment, shows the stand-ins would have heard it.
+          const udp = dgram.createSocket("udp4");
+          let udpHeard = 0;
+          udp.on("message", () => { udpHeard++; });
+          await new Promise<void>((r) => udp.bind(0, "127.0.0.1", () => r()));
+          const turnConns: string[] = [];
+          const turn = http.createServer();
+          turn.on("connection", () => { turnConns.push("tcp"); });
+          await new Promise<void>((r) => turn.listen(0, "127.0.0.1", () => r()));
+          const rtc = `(async () => { const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:${udp.address().port}" }, { urls: "turn:127.0.0.1:${(turn.address() as { port: number }).port}?transport=tcp", username: "u", credential: "p" }] }); pc.createDataChannel("x"); await pc.setLocalDescription(await pc.createOffer()); await new Promise((r) => setTimeout(r, 2500)); pc.close(); return 1; })()`;
+          const rtcPolicy = page.getWebRTCIPHandlingPolicy();
+          page.setWebRTCIPHandlingPolicy("default");
+          await own.setProxy({ mode: "direct" });
+          await page.executeJavaScript(rtc);
+          const udpControl = udpHeard;
+          const tcpControl = turnConns.length;
+          page.setWebRTCIPHandlingPolicy(rtcPolicy as Parameters<typeof page.setWebRTCIPHandlingPolicy>[0]);
+          panel.web.forwardsChanged();
+          await panel.web.fenced;
+          await page.executeJavaScript(rtc);
+          check("its WebRTC sent nothing to an address it named, by UDP or TCP, where Chromium's default would have", rtcPolicy === "disable_non_proxied_udp" && udpControl > 0 && tcpControl > 0 && udpHeard === udpControl && turnConns.length === tcpControl, `${rtcPolicy} udp ${udpControl} then ${udpHeard - udpControl}; tcp ${tcpControl} then ${turnConns.length - tcpControl}`);
+          udp.close();
+          turn.close();
           const d0 = refusals.total;
           page.downloadURL(`${origin}/file`);
           await until("its download refused", () => refusals.total > d0 && refusals.list.slice(-3).includes("download"));
@@ -519,10 +557,20 @@ export async function runSelftest(h: Hooks): Promise<void> {
           await until("the navigation refused", () => refusals.total > n0);
           await sleep(300);
           check("it cannot be sent to a page outside its workspace's forwards", page.getURL() === `${origin}/`, page.getURL());
-          // DevTools, in a window of its own, and closed again.
+          // DevTools, in a window of its own, and closed again. The source maps it fetches are held as the page's requests are: one of
+          // its own dev server's is fetched, and one elsewhere on this Mac is not.
+          const farMaps: string[] = [];
+          const far = http.createServer((req, res) => { farMaps.push(String(req.url)); res.writeHead(200, { "content-type": "application/json" }).end('{"version":3,"sources":[],"names":[],"mappings":""}'); });
+          await new Promise<void>((r) => far.listen(0, "127.0.0.1", () => r()));
+          const farMap = `http://127.0.0.1:${(far.address() as { port: number }).port}/far.js.map`;
+          await page.executeJavaScript(`for (const [n, u] of [["own", ${JSON.stringify(`${origin}/own.js.map`)}], ["far", ${JSON.stringify(farMap)}]]) { const s = document.createElement("script"); s.text = "window.__" + n + " = 1;\\n//# sourceMappingURL=" + u; document.head.append(s); } 1`);
           await barW.executeJavaScript("document.getElementById('devtools').click(); 1");
           const tools = await until("DevTools open", () => (page.isDevToolsOpened() && page.devToolsWebContents && !page.devToolsWebContents.isLoading() ? page.devToolsWebContents : null));
           check("DevTools opened for the page, and the bar shows it pressed", tools.getURL().startsWith("devtools://") && await until("the bar told", async () => (await barW.executeJavaScript("document.getElementById('devtools').getAttribute('aria-pressed')")) === "true"), tools.getURL().slice(0, 40));
+          await until("DevTools fetched the page's own source map", async () => Number(await page.executeJavaScript("fetch('/maps-seen').then((r) => r.text())")) > 0);
+          await sleep(1500);
+          check("DevTools fetched the page's own source map, and not one elsewhere on this Mac", farMaps.length === 0, `${farMaps.join(" ")} | ${refusals.list.filter((x) => x.includes("far.js.map")).join(" ")}`);
+          far.close();
           await barW.executeJavaScript("document.getElementById('devtools').click(); 1");
           await until("DevTools closed", () => !page.isDevToolsOpened());
           check("pressed again, DevTools closed", true);
@@ -716,8 +764,9 @@ export async function runSelftest(h: Hooks): Promise<void> {
       await sleep(300);
       check("an ask with no press, and one not of the shape, were refused", desktopAsks.length === 1 && refusals.has("desktop:gesture") && refusals.has("desktop:refused"), refusals.list.slice(-6).join(" "));
       check("Oerba's page sees the app's name in its User-Agent", /\bOerbaDesktop\/\d+\.\d+\.\d+\b/.test(String(await oerba.webContents.executeJavaScript("navigator.userAgent"))));
-      // The Browser tab's links (0.7.0), here where presses reach the window: a press on a link out of its page opens the system
-      // browser, the page staying; a script's, with no press, opens nothing; a link of its own dev server is followed in the tab.
+      // The Browser tab's links (0.7.0), here where presses reach the window: a press on a link out of its page opens nothing, and
+      // the bar holds it by its host, the page staying; a press there opens it in the system browser; a script's, with no press, is
+      // held the same; a link of its own dev server is followed in the tab.
       {
         const panelB = h.getPanel();
         if (!panelB) throw new Error("no panel");
@@ -739,13 +788,22 @@ export async function runSelftest(h: Hooks): Promise<void> {
           page.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
           await sleep(500);
         };
+        const barB = (panelB as unknown as { bar: WebContentsView | null }).bar?.webContents;
+        if (!barB) throw new Error("no bar");
+        const held = async (): Promise<string> => String(await barB.executeJavaScript("(() => { const b = document.getElementById('held'); return b.hidden ? '' : b.textContent + '|' + b.title; })()"));
         const o0 = opened.length;
         await clickIn("out");
-        check("a press on a link out of the Browser tab's page opened the system browser, and the page stayed", opened.slice(o0).join() === "https://example.invalid/from-browser" && page.getURL() === at, `${opened.slice(o0).join(" ")} ${page.getURL()} | ${refusals.list.slice(-4).join(" ")}`);
-        await sleep(2200);
+        await until("the link held in the bar", async () => (await held()) !== "");
+        const h1 = await held();
+        check("a press on a link out of the Browser tab's page opened nothing, the bar holds it by its host, and the page stayed", opened.length === o0 && h1.startsWith("\u2197 example.invalid|") && h1.includes("https://example.invalid/from-browser") && page.getURL() === at, `${h1} ${opened.slice(o0).join(" ")} ${page.getURL()}`);
+        await barB.executeJavaScript("document.getElementById('held').click(); 1");
+        await until("the held link opened", () => opened.length > o0);
+        await until("the bar let it go", async () => (await held()) === "");
+        check("pressed in the bar, the held link opened in the system browser, once", opened.slice(o0).join() === "https://example.invalid/from-browser", opened.slice(o0).join(" "));
         await page.executeJavaScript("location.href = 'https://example.invalid/browser-no-press'; 1").catch(() => undefined);
+        await until("the script's link held", async () => (await held()) !== "");
         await sleep(300);
-        check("a script's link out of it, with no press, opened nothing", opened.length === o0 + 1 && page.getURL() === at, opened.slice(o0).join(" "));
+        check("a script's link out of it, with no press, opened nothing, and is held the same", opened.length === o0 + 1 && page.getURL() === at && (await held()).includes("browser-no-press"), opened.slice(o0).join(" "));
         await clickIn("own");
         await until("its own link followed", () => page.getURL() === `${at}two` && !page.isLoading());
         check("a link of its own dev server is followed in the tab, at the size it was", String(await page.executeJavaScript("innerWidth")) === "390");

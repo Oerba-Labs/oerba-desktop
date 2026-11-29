@@ -3,8 +3,10 @@
    kept in. Pure: nothing here touches a view (src/sim/webview.ts does), so a test can read every decision.
 
    A workspace's web page runs the developer's code, so it is a stranger: it may reach that workspace's own forwards on this Mac's
-   loopback (src/relay/), as its own dev server's pages expect, and nothing else, so that it gains nothing from running here (the
-   Mac's other loopback ports, the tailnet as the person, the LAN, the internet as the person) that it has not inside its workspace. */
+   loopback (src/relay/), as its own dev server's pages expect, and nothing else, by its requests (browserRequestAllowed) or by what
+   its session does that is not a request (fenceRules); so that it gains no reach from running here (the Mac's other loopback ports,
+   the tailnet as the person, the LAN, the internet as the person) that it has not inside its workspace. A link out of it opens only
+   by the person's press in the bar (src/sim/webview.ts). */
 
 import { WEB_PORTS } from "../policy/browser";
 import { METRO_PORTS } from "./decide";
@@ -81,6 +83,17 @@ export function browserRequestAllowed(url: string, ports: readonly number[]): bo
     return inner !== null && forwardPort(inner, ports, ["http:"]) !== null;
   }
   return forwardPort(u, ports, ["http:", "ws:"]) !== null;
+}
+
+/** Where a workspace's session sends what its request filter never sees, beneath it: DevTools' own fetches (a source map the page
+    names is fetched by DevTools from the main process, not as a request of the page's, as a probe showed on Electron 44) and WebRTC's
+    TCP (a TURN server's, which the page names). Every connection goes to a proxy at 127.0.0.1:1, where nothing listens (a privileged
+    port), and so fails, except to the shown workspace's own forwards; `<-loopback>` takes away Chromium's own exception for this Mac's
+    loopback. The page's own requests are vetted before any of it, so this changes nothing of what they reach. */
+export const NOWHERE = "127.0.0.1:1";
+export function fenceRules(ports: readonly number[]): { mode: "fixed_servers"; proxyRules: string; proxyBypassRules: string } {
+  const own = ports.filter((p) => Number.isInteger(p) && p > 0 && p < 65536).flatMap((p) => [`localhost:${p}`, `127.0.0.1:${p}`, `[::1]:${p}`]);
+  return { mode: "fixed_servers", proxyRules: NOWHERE, proxyBypassRules: ["<-loopback>", ...own].join(",") };
 }
 
 /** Whether a request in a workspace's session is DevTools' own: its bundled frontend, which Chromium serves in the inspected page's

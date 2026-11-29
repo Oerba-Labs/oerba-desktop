@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { browserFrame, browserPartition, browserRequestAllowed, defaultWebPort, devtoolsOwnRequest, isForwardPage, MIN_ZOOM, SIZES, webLabel, webPorts, type Size } from "../src/sim/browse";
+import { browserFrame, browserPartition, browserRequestAllowed, defaultWebPort, devtoolsOwnRequest, fenceRules, isForwardPage, MIN_ZOOM, NOWHERE, SIZES, webLabel, webPorts, type Size } from "../src/sim/browse";
 import { navigationAllowed, type NavPolicy } from "../src/policy/navigation";
 
 const column = { x: 760, y: 68, width: 440, height: 700 };
@@ -56,6 +56,12 @@ test("DevTools' own frontend is let through, and never a page's ask for it", () 
   assert.equal(devtoolsOwnRequest("devtools://devtools/bundled/devtools_app.html?remoteBase=x", false), true);
   assert.equal(devtoolsOwnRequest("devtools://devtools/bundled/devtools_app.html", true), false);
   for (const bad of ["devtools://other/x", "devtools://devtools/../x", "https://chrome-devtools-frontend.appspot.com/x", "http://localhost:5173/"]) assert.equal(devtoolsOwnRequest(bad, false), false, bad);
+});
+
+test("a workspace's session sends what is not a request of its page's nowhere, but to its own forwards, loopback included", () => {
+  assert.deepEqual(fenceRules([5173, 8000]), { mode: "fixed_servers", proxyRules: NOWHERE, proxyBypassRules: "<-loopback>,localhost:5173,127.0.0.1:5173,[::1]:5173,localhost:8000,127.0.0.1:8000,[::1]:8000" });
+  assert.deepEqual(fenceRules([]), { mode: "fixed_servers", proxyRules: "127.0.0.1:1", proxyBypassRules: "<-loopback>" });
+  assert.equal(fenceRules([0, 70000, 1.5, 3000]).proxyBypassRules, "<-loopback>,localhost:3000,127.0.0.1:3000,[::1]:3000");
 });
 
 test("the navigation policy holds the Browser tab, and its frames, to the shown workspace's forwards", () => {

@@ -68,8 +68,10 @@ export class RelayManager {
     const r = this.running.get(id);
     if (!r) return;
     this.running.delete(id);
-    await r.fw.close();
+    // Said at once, before the listener has closed: the dev panel's Browser tab then stops reaching that number, which another
+    // forward could take as soon as it is free.
     this.changed();
+    await r.fw.close();
   }
 
   /** Called with each read of /api/now: a forward whose workspace is not among the started ones is stopped. */

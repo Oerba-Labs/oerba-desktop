@@ -1,14 +1,15 @@
 /* The dev panel's bar: its two tabs, Device and Browser (0.7.0); on Device, the device button (it asks the main process for the
    device picker, which the main process makes from simctl's own list; no device is named from here), the workspace and app it
    shows and what the panel is doing; on Browser, the port button (the main process makes its picker from what the workspace
-   listens on; no port is named from here), the sizes, Reload and DevTools; and Close. Every word from the main process is set with
+   listens on; no port is named from here), a link out of the page held for a press (its host, the address in its title),
+   the sizes, Reload and DevTools; and Close. Every word from the main process is set with
    textContent. */
 
 type Tab = "device" | "browser";
 type Size = "phone" | "tablet" | "desktop";
-interface WebState { label: string; size: Size; status: string; loading: boolean; shown: boolean; devtools: boolean; refused: number }
+interface WebState { label: string; size: Size; status: string; loading: boolean; shown: boolean; devtools: boolean; refused: number; held: string }
 interface BarState { device: string; app: string; status: string; loading: boolean; tab: Tab; web: Partial<WebState> }
-type Action = "devices" | "close" | "tab-device" | "tab-browser" | "ports" | "reload" | "devtools" | "size-phone" | "size-tablet" | "size-desktop";
+type Action = "devices" | "close" | "tab-device" | "tab-browser" | "ports" | "reload" | "devtools" | "size-phone" | "size-tablet" | "size-desktop" | "open-link";
 interface Bridge {
   getState(): Promise<unknown>;
   onState(cb: (state: unknown) => void): void;
@@ -45,6 +46,14 @@ function draw(raw: unknown): void {
   // While a page is shown, the bar's own line says it is loading, or how many of its requests reached outside its workspace.
   el("webstatus").textContent = shown ? (web.loading === true ? "Loading…" : refused > 0 ? `${refused} refused` : "") : "";
   el("webstatus").title = refused > 0 ? `${refused} of this page's requests were refused: it may reach its own workspace's forwards alone. DevTools names them.` : "";
+  // A link out of the page, held: its host, opened in the system browser only by a press here.
+  const held = shown && typeof web.held === "string" ? web.held.slice(0, 2048) : "";
+  let host = "";
+  try { host = held === "" ? "" : new URL(held).host; } catch { host = ""; }
+  const heldEl = el("held") as HTMLButtonElement;
+  heldEl.hidden = host === "";
+  heldEl.textContent = host === "" ? "" : `\u2197 ${host.slice(0, 60)}`;
+  heldEl.title = host === "" ? "" : `The page asked to open ${held.slice(0, 300)}. Press to open it in your browser.`;
 
   // Below the bar, while there is no picture of the phone, or no page: what is under way, or why not, with a spinner while it is.
   const note = tab === "browser" ? (shown ? "" : webSaid) : said;
@@ -64,5 +73,6 @@ if (bridge) {
   on("port", "ports");
   on("reload", "reload");
   on("devtools", "devtools");
+  on("held", "open-link");
   for (const n of SIZES) on(`size-${n}`, `size-${n}`);
 }

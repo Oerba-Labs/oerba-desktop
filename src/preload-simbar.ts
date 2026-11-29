@@ -4,7 +4,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 type Action = "devices" | "close" | "tab-device" | "tab-browser" | "ports" | "reload" | "devtools" | "size-phone" | "size-tablet" | "size-desktop";
-const ACTIONS: readonly string[] = ["devices", "close", "tab-device", "tab-browser", "ports", "reload", "devtools", "size-phone", "size-tablet", "size-desktop"];
+const ACTIONS: readonly string[] = ["devices", "close", "tab-device", "tab-browser", "ports", "reload", "devtools", "size-phone", "size-tablet", "size-desktop", "open-link"];
 
 const bundled = location.protocol === "oerba-app:" && location.host === "app" && location.pathname === "/simbar/simbar.html" && window.top === window;
 
