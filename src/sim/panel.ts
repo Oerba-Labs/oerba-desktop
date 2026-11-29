@@ -17,6 +17,7 @@ import path from "node:path";
 import { isSimbarSender, type NavPolicy } from "../policy/navigation";
 import { refusals, setRole } from "../shell/hardening";
 import { appLabel } from "./decide";
+import { workspaceKey } from "./remember";
 import { BAR_HEIGHT, panelWidth, previewRequestAllowed, previewUrl } from "./serve";
 import { SimServer, type SimServing } from "./server";
 
@@ -56,6 +57,11 @@ export class SimPanel {
   /** Each load of the preview's, so that only the latest reveals it; and its ten seconds' timer. */
   private loads = 0;
   private revealTimer: NodeJS.Timeout | null = null;
+  /** The workspace room the panel belongs to (0.6.4), `owner/name` in lower case: the room of the app it shows, else the room it
+      was opened in. Null, opened outside any room, it belongs to none and follows the page, as every panel did before. */
+  private roomKey: string | null = null;
+  /** The room Oerba's page is at now (src/present/routes.ts, roomOf), or null: Home, another page, or not Oerba's page. */
+  private page: string | null = null;
 
   /** What the bar says now: its device's name, the workspace and app, and what the panel is doing or why it is not showing it. */
   get status(): BarState { return this.state; }
@@ -84,11 +90,50 @@ export class SimPanel {
     });
   }
 
-  /** Whether the panel is showing. */
+  /** Whether the panel is open: shown, or stepped aside while Oerba's page is away from its room. */
   get open(): boolean { return this.bar !== null; }
 
-  /** The width the panel takes from the window now: none while it is closed. */
-  width(windowWidth: number): number { return this.open ? panelWidth(windowWidth) : 0; }
+  /** The room the panel belongs to, or null for none. */
+  get room(): string | null { return this.roomKey; }
+  /** The room Oerba's page is at, as last told. */
+  get here(): string | null { return this.page; }
+  /** Open but stepped aside: its room is not the page's. Its views are hidden and Oerba's page has the width; serve-sim and the
+      device go on, so that coming back shows it at once, as it was. */
+  get aside(): boolean { return this.open && this.roomKey !== null && this.page !== this.roomKey; }
+
+  /** The panel belongs to this room now (or none); Oerba's page is told, so each room's button reads as it should. */
+  belongTo(room: string | null): void {
+    if (room === this.roomKey) return;
+    const was = this.aside;
+    this.roomKey = room;
+    this.settle(was);
+    if (this.open) this.hooks.changed();
+  }
+
+  /** Oerba's page is at this room now (or none): the panel steps aside, or comes back. */
+  at(room: string | null): void {
+    if (room === this.page) return;
+    const was = this.aside;
+    this.page = room;
+    this.settle(was);
+  }
+
+  /** Open in another room, with no app: the device stays, serve-sim with it, and the bar says how to open an app here. */
+  adopt(room: string | null): void {
+    if (!this.bar) return;
+    this.ctx = null;
+    this.belongTo(room);
+    this.put({ status: NO_APP, loading: false });
+  }
+
+  private settle(was: boolean): void {
+    if (this.aside === was) return;
+    this.layout();
+    this.hooks.relayout();
+  }
+
+  /** The width the panel takes from the window now: none while it is closed or stepped aside. */
+  width(windowWidth: number): number { return this.open && !this.aside ? panelWidth(windowWidth) : 0; }
 
   /** Shows the panel for this device and this workspace's app (none, opened on its own), and starts serve-sim for it; a panel
       already open for another device moves to this one, and one already showing this device keeps its serve-sim and preview. */
@@ -97,6 +142,8 @@ export class SimPanel {
     if (!win) return;
     this.udid = udid;
     this.ctx = ctx;
+    // An app's panel is its workspace's room's; with none, it stays where it was put (Presence, toggleDevPanel and adopt).
+    if (ctx) this.belongTo(workspaceKey(ctx.owner, ctx.name));
     const idle = ctx ? "" : NO_APP;
     if (this.bar && this.preview && this.previewReady && this.server.alive && this.server.running?.udid === udid) { this.put({ device: name, status: idle, loading: false }); return; }
     // A preview of another device, or of a serve-sim no longer running, goes first: its origin is allowed no longer.
@@ -180,6 +227,10 @@ export class SimPanel {
   layout(): void {
     const win = this.hooks.window();
     if (!win || !this.bar) return;
+    // Stepped aside, nothing of it is shown; its bounds are left as they were, for coming back.
+    const away = this.aside;
+    this.bar.setVisible(!away);
+    if (away) { this.preview?.setVisible(false); return; }
     const [width = 0, height = 0] = win.getContentSize();
     const w = panelWidth(width);
     // The bar fills the column until a preview has loaded: its page then shows the loading state, or why the panel is empty.
@@ -207,6 +258,7 @@ export class SimPanel {
     const win = this.hooks.window();
     this.udid = null;
     this.ctx = null;
+    this.roomKey = null;
     this.dropPreview();
     const bar = this.bar;
     this.bar = null;

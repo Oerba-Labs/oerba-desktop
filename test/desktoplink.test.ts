@@ -44,8 +44,10 @@ test("anything else of the app's scheme is refused, and an ask without a key of 
 });
 
 test("the page is told the panel's state and the key, and nothing else; the app names itself by a fixed token", () => {
-  assert.equal(devPanelStateJs(true, K), `window.dispatchEvent(new CustomEvent("oerba-desktop", { detail: { devPanel: true, key: "${K}" } }))`);
-  assert.equal(devPanelStateJs(false, K), `window.dispatchEvent(new CustomEvent("oerba-desktop", { detail: { devPanel: false, key: "${K}" } }))`);
+  assert.equal(devPanelStateJs(true, K), `window.dispatchEvent(new CustomEvent("oerba-desktop", { detail: { devPanel: true, key: "${K}", workspace: null } }))`);
+  assert.equal(devPanelStateJs(false, K), `window.dispatchEvent(new CustomEvent("oerba-desktop", { detail: { devPanel: false, key: "${K}", workspace: null } }))`);
+  assert.equal(devPanelStateJs(true, K, "alice/demo-2"), `window.dispatchEvent(new CustomEvent("oerba-desktop", { detail: { devPanel: true, key: "${K}", workspace: "alice/demo-2" } }))`, "the room the panel belongs to");
+  for (const odd of ["Alice/demo", "alice", "alice/demo/x", "alice/de\"mo", "alice/demo\n", "a/" + "b".repeat(130), "../x"]) assert.match(devPanelStateJs(true, K, odd), /workspace: null \} \}\)\)$/, odd);
   for (const bad of ["", "x", `${K}"`, `${K.slice(0, 31)}"`, "\"); alert(1); (\"0123456789abcdef"]) assert.throws(() => devPanelStateJs(true, bad), /not a key/, bad);
   assert.equal(desktopToken("0.6.2"), "OerbaDesktop/0.6.2");
 });

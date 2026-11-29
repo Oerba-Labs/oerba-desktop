@@ -14,7 +14,7 @@ import { isSetupSender, type NavPolicy } from "./policy/navigation";
 import { probeAll, type FetchLike, type RunStatus } from "./setup/probes";
 import { checkingSetup, computeSetup, type SetupState } from "./setup/state";
 import { isOerbaPage } from "./policy/navigation";
-import { safeRoute } from "./present/routes";
+import { roomOf, safeRoute } from "./present/routes";
 import { OPEN_PALETTE_JS } from "./present/palette";
 import { consent, Presence } from "./present/presence";
 import { realEngine, Updater, type Engine } from "./update/updater";
@@ -162,6 +162,11 @@ function showOerba(): void {
   // The app names itself to Oerba's page, which then draws its Dev Panel button (src/policy/desktoplink.ts).
   wc.setUserAgent(`${wc.getUserAgent()} ${desktopToken(app.getVersion())}`);
   wc.on("did-finish-load", tellPage);
+  // Where Oerba's page is, for the dev panel, which belongs to a room and steps aside elsewhere (0.6.4): a room's address is read
+  // only from a page of Oerba's own; any other page is no room.
+  const moved = (url: string): void => { panel?.at(isOerbaPage(url, policy) ? roomOf(url) : null); };
+  wc.on("did-navigate", (_e, url) => moved(url));
+  wc.on("did-navigate-in-page", (_e, url, isMainFrame) => { if (isMainFrame) moved(url); });
   win.contentView.addChildView(oerbaView);
   fit(oerbaView);
   // If Oerba cannot be reached after all (the tailnet dropped), the setup screen says what is missing.
@@ -178,7 +183,7 @@ function tellPage(): void {
   // Not held back while the page loads: a frame still loading would hold it back past the main frame's load, when it is first
   // needed. The main frame can only be a page of Oerba's (src/policy/navigation.ts), and is asked again here.
   if (!wc || wc.isDestroyed() || !isOerbaPage(wc.mainFrame.url, policy)) return;
-  void wc.mainFrame.executeJavaScript(devPanelStateJs(panel?.open ?? false, desktop.key)).catch(() => undefined);
+  void wc.mainFrame.executeJavaScript(devPanelStateJs(panel?.open ?? false, desktop.key, panel?.room ?? null)).catch(() => undefined);
 }
 
 function showWindow(): void {
@@ -289,6 +294,11 @@ app.whenReady().then(() => {
     context: () => panel?.context ?? null,
     device: () => (panel?.device ? { udid: panel.device, name: panel.status.device } : null),
     popup: (menu: Electron.Menu) => panel?.popup(menu),
+    room: () => panel?.room ?? null,
+    here: () => panel?.here ?? null,
+    belongTo: (room: string | null) => panel?.belongTo(room),
+    at: (room: string | null) => panel?.at(room),
+    adopt: (room: string | null) => panel?.adopt(room),
   };
   presence = new Presence({ oerbaOrigin: config.oerbaOrigin, fetchFn: presentFetch, intervalMs: config.presentMs, windowShown: () => !!win && win.isVisible() && !win.isMinimized(), show: showWindow, openRoute, palette: openPalette, openUpdate: () => updateWindow?.show(), restartForUpdate, onIn: () => updater.start(), quit: () => app.quit(), relay, openLocal: (u) => external.open(u), panel: devPanel, memory, ports: config.selftest ? null : onDemandPorts(presentFetch) });
   presence.start();

@@ -16,7 +16,7 @@ import type { RelayManager } from "../relay/manager";
 import { describe, expoHint, METRO_PORTS, pickerGroups, runtimeLabel } from "../sim/decide";
 import { listDevices, OnePress, openInSimulator, quitExpoGo, readyDevice, simulator } from "../sim/run";
 import { upstreamName } from "../relay/rules";
-import type { DeviceMemory } from "../sim/remember";
+import { workspaceKey, type DeviceMemory } from "../sim/remember";
 import type { PanelContext } from "../sim/panel";
 import { admitOffers, freshPortMemory, metroOffers, wsKey, type Offer, type PortsReader, type Reading } from "./ports";
 
@@ -36,6 +36,16 @@ export interface PanelDeps {
   device(): { udid: string; name: string } | null;
   /** Pops the device picker under the bar's device button. */
   popup(menu: Menu): void;
+  /** The room the panel belongs to (`owner/name`, lower case), or null for none (src/sim/panel.ts). */
+  room(): string | null;
+  /** The room Oerba's page is at, as last told, or null. */
+  here(): string | null;
+  /** The panel belongs to this room now, or none. */
+  belongTo(room: string | null): void;
+  /** Oerba's page was sent to this room by the app itself: the panel need not wait for the page to say so. */
+  at(room: string | null): void;
+  /** Open in another room, moved here with no app in it. */
+  adopt(room: string | null): void;
 }
 
 export interface Deps {
@@ -305,6 +315,13 @@ export class Presence {
         this.d.memory.allow(owner, name);
         this.render();
       }
+      // The panel is the workspace room's (0.6.4). Opened from the menu bar or an offer, away from that room, Oerba's page is taken
+      // there first, so that the app does not open into a panel that at once steps aside.
+      const room = workspaceKey(owner, name);
+      if (panel && room !== null) {
+        if (panel.here() !== room) { this.d.openRoute(route); panel.at(room); }
+        panel.belongTo(room);
+      }
       // The device asked for; else the one the panel shows, where the app is looked at; else the one last used for this workspace.
       const shown = panel?.device() ?? null;
       const remembered = this.d.memory.get(owner, name);
@@ -385,10 +402,13 @@ export class Presence {
 
   /** The menus' Dev Panel: closes the panel while it is open; otherwise opens it on its own, on the device it last showed if this
       Mac still has it, else a booted iPhone, else the first iPhone of the newest runtime, booted (readyDevice). It opens no app. */
-  async toggleDevPanel(): Promise<void> {
+  /** The panel alone, opened or closed. Opened, it belongs to `room`, or, not given (the menus' Dev Panel), to the room Oerba's
+      page is at, none outside one. */
+  async toggleDevPanel(room?: string | null): Promise<void> {
     const panel = this.d.panel;
     if (!panel) return;
     if (panel.isOpen()) { await panel.close(); this.render(); return; }
+    panel.belongTo(room === undefined ? panel.here() : room);
     await this.simPress.run(async () => {
       // The panel opens at once, saying what is under way; a boot can take a minute.
       const last = this.d.memory.getPanel();
@@ -410,11 +430,16 @@ export class Presence {
     if (!panel) return;
     const w = ws ? this.now?.workspaces.find((x) => x.status === "running" && wsKey(x.owner, x.name) === wsKey(ws.owner, ws.name)) : undefined;
     const port = w ? METRO_PORTS.find((p) => this.listening.get(wsKey(w.owner, w.name))?.includes(p)) : undefined;
-    // Open with no app in it, a press in a room whose Metro listens opens that app there (0.6.3: it closed the panel, and a second
-    // press was needed); open with an app, a press closes it.
-    if (panel.isOpen() && !(w && port !== undefined && panel.context() === null)) { await panel.close(); this.render(); return; }
+    const mine = ws ? workspaceKey(ws.owner, ws.name) : null;
+    // The panel is a room's (0.6.4). In its own room, or anywhere while it belongs to none: open with no app in it, a press in a
+    // room whose Metro listens opens that app there (0.6.3: it closed the panel, and a second press was needed); open with an app,
+    // a press closes it. In another room, a press moves it here: that room's app, where its Metro listens; else the device alone.
+    // A press that names no room (no room's button sends one) is the panel's own, wherever it is.
+    const ours = panel.isOpen() && (mine === null || panel.room() === null || panel.room() === mine);
+    if (ours && !(w && port !== undefined && panel.context() === null)) { await panel.close(); this.render(); return; }
     if (w && port !== undefined) { await this.openInSimulator(w.owner, w.name, port); return; }
-    await this.toggleDevPanel();
+    if (panel.isOpen()) { panel.adopt(mine); this.render(); return; }
+    await this.toggleDevPanel(mine);
   }
 
   /** Every workspace's yes to run in the simulator let go (the menu's Forget item): each is asked again before it next opens there.

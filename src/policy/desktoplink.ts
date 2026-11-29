@@ -50,7 +50,12 @@ export function desktopLink(url: string): DesktopAsk | "refused" | null {
 
 /** The script that tells Oerba's page whether the dev panel is open, and the key its asks must carry, as an event it may listen
     for. It holds nothing any page or workspace said: a boolean and the app's own key, which must be of the key's shape. */
-export function devPanelStateJs(open: boolean, key: string): string {
+export function devPanelStateJs(open: boolean, key: string, room: string | null = null): string {
   if (!KEY.test(key)) throw new Error("not a key");
-  return `window.dispatchEvent(new CustomEvent("oerba-desktop", { detail: { devPanel: ${open ? "true" : "false"}, key: "${key}" } }))`;
+  // The room the panel belongs to (0.6.4), so that only that room's button reads open; null, any room's. Only a key of the memory's
+  // shape is ever written in, and anything else is said as null.
+  const ws = room !== null && ROOM.test(room) && room.length <= 130 ? `"${room}"` : "null";
+  return `window.dispatchEvent(new CustomEvent("oerba-desktop", { detail: { devPanel: ${open ? "true" : "false"}, key: "${key}", workspace: ${ws} } }))`;
 }
+
+const ROOM = /^[a-z0-9]+(?:-[a-z0-9]+)*\/[a-z0-9]+(?:-[a-z0-9]+)*(?![\s\S])/;

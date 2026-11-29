@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseNow, type NowModel } from "../src/present/now";
 import { badgeText, decide, freshMemory, Limiter, type Item } from "../src/present/notify";
-import { safeRoute, workspaceRoute } from "../src/present/routes";
+import { roomOf, safeRoute, workspaceRoute } from "../src/present/routes";
 import { buildMenu, labelsOf } from "../src/present/menu";
 import { clean, plainName } from "../src/present/text";
 import { OPEN_PALETTE_JS } from "../src/present/palette";
@@ -213,4 +213,14 @@ test("the menu offers to forget the workspaces allowed in the simulator, with th
   assert.deepEqual(forget(3), { label: "Forget Workspaces Allowed in Simulator (3)", action: { type: "forget-allowed" } });
   assert.equal(forget(0), undefined);
   assert.equal(forget(), undefined);
+});
+
+test("the room a page's address is at: Oerba's #/ws/<owner>/<name>, with or without a door, in lower case; anything else is none", () => {
+  const at = (hash: string): string | null => roomOf(`https://app.example.test/${hash}`);
+  assert.equal(at("#/ws/alice/demo"), "alice/demo");
+  assert.equal(at("#/ws/Alice/Demo-2/editor"), "alice/demo-2");
+  assert.equal(at("#/ws/alice/demo/"), "alice/demo");
+  assert.equal(at(workspaceRoute("bob", "x")!), "bob/x", "the app's own route reads back");
+  for (const no of ["", "#/", "#/chat", "#/ws/alice", "#/ws/alice/demo/editor/x", "#/ws/al%ZZ/demo", "#/ws/alice_x/demo", "#/ws/alice/demo?x=1", "#/workspaces/card/alice/demo"]) assert.equal(at(no), null, no);
+  assert.equal(roomOf("not a url"), null);
 });

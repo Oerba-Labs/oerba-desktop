@@ -399,6 +399,46 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("  and keeps no yes: the next press asks again", consentAsks.length === asks12 + 1 && consentAsks[asks12] === "dave/late", consentAsks.join(" "));
         consentAnswer = true;
         await presence.devPanelFrom(null);
+        // The panel is a room's (0.6.4): opened from the menu bar away from the room, the page is taken there; leaving the room, the
+        // panel steps aside, Oerba's page taking the width and nothing stopped; coming back, it is there as it was; another room's
+        // button moves it there; and the page is told which room it belongs to.
+        const go = async (hash: string, aside: boolean): Promise<void> => {
+          await oerba.webContents.executeJavaScript(`location.hash = ${JSON.stringify(hash)}; 1`);
+          await until(`the page at ${hash}, the panel ${aside ? "aside" : "shown"}`, () => panel.aside === aside);
+        };
+        const hashNow = async (): Promise<string> => String(await oerba.webContents.executeJavaScript("location.hash"));
+        await oerba.webContents.executeJavaScript("window.__dpw = []; window.addEventListener('oerba-desktop', (e) => window.__dpw.push(e.detail.workspace)); 1");
+        await go("#/", false);
+        await presence.openInSimulator("alice", "demo", 8081);
+        await until("the page taken to alice/demo's room", async () => (await hashNow()) === "#/ws/alice/demo");
+        check("an app opened from the menu bar, away from its room, takes Oerba's page there, and the panel shows beside it",
+          panel.open && !panel.aside && panel.room === "alice/demo" && oerba.getBounds().width === W - panelWidth(W), `${await hashNow()} ${panel.room} ${oerba.getBounds().width}`);
+        check("  and the page is told the panel is alice/demo's", (await oerba.webContents.executeJavaScript("window.__dpw")).includes("alice/demo"), JSON.stringify(await oerba.webContents.executeJavaScript("window.__dpw")));
+        const startedBefore = started.length;
+        await go("#/", true);
+        check("leaving the room, the panel steps aside: still open, Oerba's page has the whole width", panel.open && panel.context?.name === "demo" && oerba.getBounds().width === W, String(oerba.getBounds().width));
+        await go("#/ws/alice/demo/editor", false);
+        check("back in the room, at a door too, the panel is there as it was, nothing started again",
+          panel.open && panel.context?.name === "demo" && oerba.getBounds().width === W - panelWidth(W) && started.length === startedBefore, `${started.length} ${startedBefore}`);
+        await go("#/ws/bob/other", true);
+        check("in another room the panel is aside, still alice/demo's", panel.room === "alice/demo");
+        await presence.devPanelFrom({ owner: "bob", name: "other" });
+        check("that room's button moves the panel there, with no app in it",
+          panel.open && !panel.aside && panel.room === "bob/other" && panel.context === null && oerba.getBounds().width === W - panelWidth(W), `${panel.room} ${panel.aside}`);
+        check("  and the page is told it is bob/other's now", (await oerba.webContents.executeJavaScript("window.__dpw")).at(-1) === "bob/other", JSON.stringify(await oerba.webContents.executeJavaScript("window.__dpw")));
+        await go("#/ws/alice/demo", true);
+        check("so in alice/demo's room it is aside", panel.open && panel.aside && oerba.getBounds().width === W);
+        await presence.devPanelFrom(null);
+        check("and closed, the page has its width", !panel.open && oerba.getBounds().width === W);
+        await presence.toggleDevPanel();
+        check("the menus' Dev Panel, pressed in a room, gives the panel to that room", panel.open && panel.room === "alice/demo" && !panel.aside, String(panel.room));
+        await presence.toggleDevPanel();
+        await go("#/", false);
+        await presence.toggleDevPanel();
+        await go("#/ws/bob/other", false);
+        check("pressed outside any room, it belongs to none and follows the page", panel.open && panel.room === null && !panel.aside && oerba.getBounds().width === W - panelWidth(W));
+        await presence.toggleDevPanel();
+        check("  and closes", !panel.open);
         await h.getRelay().stopAll();
         notes.length = 0;
       } finally {

@@ -21,8 +21,12 @@ only wires them in.
   only under the link-out gate (below), just after a key or mouse press in the window, one for each press, a few a minute. It opens or closes the dev panel as the menus' Dev
   Panel does, and, for a workspace named that is one of the person's own running workspaces and whose Metro the last read of On-Demand saw listening, opens its app in the
   panel as the menu's Open in iOS Simulator does: what the menus offer, asked for by Oerba's own script after a press, rather than by a choice in the app's own menu. The other
-  way, the app tells Oerba's page whether the panel is open, and the key, by a script that dispatches an `oerba-desktop` event (`detail.devPanel`, `detail.key`) on the top
-  window, run only in the main frame of a page of Oerba's own, made of a boolean and the key (held to its shape) and nothing any page or workspace said. So Oerba's own
+  way, the app tells Oerba's page whether the panel is open, the key, and the room the panel belongs to (0.6.4), by a script that dispatches an `oerba-desktop` event
+  (`detail.devPanel`, `detail.key`, `detail.workspace`) on the top window, run only in the main frame of a page of Oerba's own, made of a boolean, the key and the room, each
+  held to its shape (the room `owner/name` in lower case in On-Demand's pattern, or null), and nothing any page or workspace said but that room's name. Since 0.6.4 the panel
+  belongs to a workspace's room, and the app reads the address of Oerba's own page alone, its main frame's (`#/ws/<owner>/<name>`, `roomOf`), to know whether the page is
+  there: away from it, the panel steps aside (hidden, serve-sim left running) and comes back on return. That address only hides or shows the panel; it never opens, moves,
+  starts or asks anything. Opening an app from the menu bar or an offer sends Oerba's page to that workspace's route, built from checked parts as the notifications' are. So Oerba's own
   script holds the key, and anything that runs as Oerba's page could use it; nothing in a workspace's frame can. Since the token is in the User-Agent, a workspace's frame and
   every server Oerba's page reaches can see that the app is there and its version.
 - **Navigation.** The setup view's main frame may only be the bundled setup page. Oerba's view's main frame may only be `https://app.oerba.dev`
