@@ -575,6 +575,15 @@ export async function runSelftest(h: Hooks): Promise<void> {
             await until("light worn", async () => nativeTheme.themeSource === "light" && (await barLook()).startsWith("#F6F7F9|"));
             check("changed to Light in Oerba, with no reload, the app is light and the bar Light's, whatever the page's own scripts say", !(await asksDark()) && win.getBackgroundColor().toUpperCase() === "#F6F7F9", `${await barLook()} ${win.getBackgroundColor()}`);
             await ow.executeJavaScript("window.getComputedStyle = window.__keep[0]; Element.prototype.getAttribute = window.__keep[1]; delete window.__keep; 1");
+            // A page that flips its theme on and on, fifty times in a second, is followed a few times, and ends on its last.
+            let flips = 0;
+            const flipped = (): void => { flips++; };
+            nativeTheme.on("updated", flipped);
+            await ow.executeJavaScript("new Promise((done) => { let i = 0; const t = setInterval(() => { document.documentElement.setAttribute('data-theme', i % 2 ? 'light' : 'dusk'); if (++i === 50) { clearInterval(t); document.documentElement.setAttribute('data-theme', 'dusk'); done(1); } }, 20); })");
+            await until("the last flip worn", async () => nativeTheme.themeSource === "dark" && (await barLook()).startsWith("#13101D|"));
+            await sleep(600);
+            nativeTheme.off("updated", flipped);
+            check("a page that flips its theme fifty times in a second is followed a few times, and ends on its last", flips <= 12 && nativeTheme.themeSource === "dark" && (await barLook()).startsWith("#13101D|"), `${flips} changes of the app's scheme`);
             await theme("matrix");
             await until("matrix's scheme", () => nativeTheme.themeSource === "dark");
             await sleep(300);

@@ -55,18 +55,31 @@ export const sameLook = (a: Look, b: Look): boolean => a.scheme === b.scheme && 
 /** The isolated world the app reads Oerba's look in: not the page's (0), not Electron's preload world (999). */
 export const LOOK_WORLD = 1043;
 
-/** Reads the theme and the colours from Oerba's page now. */
+/** Reads the theme, the device's scheme and the colours from Oerba's page now: each cut short in the page, so that a page that
+    says something long sends no more than a few characters of it. */
 const READ = `(() => { const r = document.documentElement; const cs = getComputedStyle(r); const tokens = {};
-  for (const n of ${JSON.stringify(LOOK_TOKENS)}) tokens[n] = cs.getPropertyValue("--" + n).trim();
-  return { theme: r.getAttribute("data-theme"), tokens }; })()`;
+  for (const n of ${JSON.stringify(LOOK_TOKENS)}) tokens[n] = cs.getPropertyValue("--" + n).slice(0, 32).trim();
+  const t = r.getAttribute("data-theme");
+  return { theme: t === null ? null : t.slice(0, 16), dark: matchMedia("(prefers-color-scheme: dark)").matches, tokens }; })()`;
 
 export const LOOK_NOW_JS = READ;
 
+/** What a reading saw that decides the colours: the theme's attribute and the device's scheme. */
+export interface Seen { theme: string | null; dark: boolean }
+
+export function seenOf(raw: unknown): Seen {
+  const r = typeof raw === "object" && raw !== null ? (raw as { theme?: unknown; dark?: unknown }) : {};
+  return { theme: typeof r.theme === "string" ? r.theme.slice(0, 16) : null, dark: r.dark === true };
+}
+
 /** Waits until Oerba's theme changes (its attribute, or the device's scheme, which System follows), then reads it; or reads it after
-    ten minutes, whatever changed. */
-export const LOOK_NEXT_JS = `new Promise((done) => {
+    ten minutes, whatever changed. A change made since the last reading, while the app was busy with it, is read at once. */
+export function lookNextJs(seen: Seen): string {
+  return `new Promise((done) => {
   const r = document.documentElement;
   const mq = matchMedia("(prefers-color-scheme: dark)");
+  const now = () => { const t = r.getAttribute("data-theme"); return t === null ? null : t.slice(0, 16); };
+  if (now() !== ${JSON.stringify(seen.theme)} || mq.matches !== ${seen.dark ? "true" : "false"}) { done(${READ}); return; }
   let timer = 0;
   const o = new MutationObserver(() => fin());
   const fin = () => { o.disconnect(); mq.removeEventListener("change", fin); clearTimeout(timer); done(${READ}); };
@@ -74,3 +87,26 @@ export const LOOK_NEXT_JS = `new Promise((done) => {
   mq.addEventListener("change", fin);
   timer = setTimeout(fin, 600000);
 })`;
+}
+
+/** How long a reading may wait before the app gives up on it and reads again: past the page's own ten minutes, for a page that went
+    away while it waited. */
+export const LOOK_WAIT_MS = 660_000;
+/** The least time between two readings, so that a page whose theme changes on and on is followed four times a second at most. */
+export const LOOK_GAP_MS = 250;
+/** So many changes worn within LOOK_BURST_MS, and the app stops following for LOOK_REST_MS: a page that flips its theme on and on
+    would otherwise flash the window. */
+export const LOOK_BURST = 20;
+export const LOOK_BURST_MS = 10_000;
+export const LOOK_REST_MS = 60_000;
+
+/** The pace of the following: how long to wait before the next reading, after one that did or did not change the look. */
+export class LookPace {
+  private worn: number[] = [];
+  after(now: number, changed: boolean): number {
+    if (!changed) return LOOK_GAP_MS;
+    this.worn = this.worn.filter((t) => now - t < LOOK_BURST_MS);
+    this.worn.push(now);
+    return this.worn.length >= LOOK_BURST ? LOOK_REST_MS : LOOK_GAP_MS;
+  }
+}

@@ -16,7 +16,7 @@ import { checkingSetup, computeSetup, type SetupState } from "./setup/state";
 import { isOerbaPage } from "./policy/navigation";
 import { roomOf, safeRoute } from "./present/routes";
 import { OPEN_PALETTE_JS } from "./present/palette";
-import { LOOK_NEXT_JS, LOOK_NOW_JS, LOOK_WORLD, OWN_GROUND, OWN_LOOK, parseLook, sameLook, type Look } from "./present/look";
+import { LOOK_NOW_JS, LOOK_WAIT_MS, LOOK_WORLD, LookPace, lookNextJs, OWN_GROUND, OWN_LOOK, parseLook, sameLook, seenOf, type Look } from "./present/look";
 import { consent, Presence } from "./present/presence";
 import { realEngine, Updater, type Engine } from "./update/updater";
 import type { Idle } from "./update/decide";
@@ -197,19 +197,30 @@ function wear(next: Look): void {
   panel?.wear(next.palette);
 }
 
-/** Follows Oerba's look while this page of Oerba's is shown: read once, then again each time its theme changes. A later load of the
-    page starts another following, and this one stops. */
+const pause = (ms: number): Promise<void> => new Promise((r) => { setTimeout(r, ms).unref?.(); });
+
+/** Follows Oerba's look while this page of Oerba's is shown: read once, then again each time its theme changes, at the pace LookPace
+    allows. A later load of the page starts another following, and this one stops; Oerba's view gone, the app wears its own look. */
 async function followLook(wc: Electron.WebContents): Promise<void> {
   const run = ++lookRun;
+  const pace = new LookPace();
   let js = LOOK_NOW_JS;
   for (;;) {
-    if (run !== lookRun || wc.isDestroyed() || !isOerbaPage(wc.mainFrame.url, policy)) return;
-    let raw: unknown;
-    try { raw = await wc.executeJavaScriptInIsolatedWorld(LOOK_WORLD, [{ code: js }]); } catch { return; }
     if (run !== lookRun) return;
+    if (wc.isDestroyed()) { wear(OWN_LOOK); return; }
+    if (!isOerbaPage(wc.mainFrame.url, policy)) return;
+    let raw: unknown;
+    try {
+      // A page that went away while the reading waited may never answer it: the app reads again after a while.
+      raw = await Promise.race([wc.executeJavaScriptInIsolatedWorld(LOOK_WORLD, [{ code: js }]), pause(LOOK_WAIT_MS).then(() => undefined)]);
+    } catch { return; }
+    if (run !== lookRun) return;
+    if (raw === undefined) { js = LOOK_NOW_JS; continue; }
     const next = parseLook(raw);
-    if (!sameLook(next, look)) wear(next);
-    js = LOOK_NEXT_JS;
+    const changed = !sameLook(next, look);
+    if (changed) wear(next);
+    js = lookNextJs(seenOf(raw));
+    await pause(pace.after(Date.now(), changed));
   }
 }
 
