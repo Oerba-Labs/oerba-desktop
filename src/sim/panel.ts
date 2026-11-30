@@ -12,16 +12,21 @@
    closing (hiding) the window, quitting and restarting for an update each stop serve-sim. It has had no Pop out (to Device
    Hub) since 0.5.2: the owner had it taken off, the panel being where the phone is shown.
    Since 0.7.0 it has two tabs: Device, the simulator as above, and Browser, a workspace's web page through its forward
-   (src/sim/webview.ts). It opens on the tab it was left on; on Browser it starts no simulator until Device is chosen. */
+   (src/sim/webview.ts). It opens on the tab it was left on; on Browser it starts no simulator until Device is chosen.
+   Since 0.7.1 the person sizes it (src/sim/split.ts): the bar's grip, its left edge, is dragged to share the window between Oerba's
+   page and the panel, each tab keeping its own width, a double-click swapping it with an even split; and the Browser tab's Expand
+   gives the panel the whole window. The grip and Expand are the bar's, whose messages are checked to come from it; the workspace's
+   page in the Browser tab has no way to either. */
 
-import { BrowserWindow, ipcMain, session, WebContentsView, type IpcMainInvokeEvent, type Menu, type WebPreferences } from "electron";
+import { BrowserWindow, ipcMain, session, WebContentsView, type IpcMainEvent, type IpcMainInvokeEvent, type Menu, type WebPreferences } from "electron";
 import path from "node:path";
 import { isSimbarSender, type NavPolicy } from "../policy/navigation";
 import { refusals, setRole } from "../shell/hardening";
 import { SIZE_NAMES, WEB_BAR_HEIGHT } from "./browse";
 import { appLabel } from "./decide";
 import { workspaceKey } from "./remember";
-import { BAR_HEIGHT, panelWidth, previewRequestAllowed, previewUrl } from "./serve";
+import { BAR_HEIGHT, previewRequestAllowed, previewUrl } from "./serve";
+import { clampWidth, columnWidth, dragWidth, GRIP, grabOffset, isExpandKey, LONG_NUDGE, NUDGE, SplitMemory, type SplitState } from "./split";
 import { SimServer, type SimServing } from "./server";
 import { freshWebState, PanelBrowser, type WebState, type WebTarget } from "./webview";
 
@@ -55,7 +60,14 @@ export interface PanelContext { owner: string; name: string; remote: number }
 
 export type Tab = "device" | "browser";
 
-export interface BarState { device: string; app: string; status: string; loading: boolean; tab: Tab; web: WebState }
+export interface BarState {
+  device: string; app: string; status: string; loading: boolean; tab: Tab; web: WebState;
+  /** Whether the bar's view fills the column with nothing over it but the Browser tab's page: it then says what is under way below
+      its rows; under the phone's picture it is a strip, and says it in its own row. */
+  filled: boolean;
+  /** Whether the Browser tab has the whole window. */
+  expanded: boolean;
+}
 
 /** What the bar says while the panel shows a device and no app (it was opened on its own, from the menus' Dev Panel). */
 export const NO_APP = "Start Metro in a workspace to open its app here";
@@ -65,7 +77,11 @@ export class SimPanel {
   private preview: WebContentsView | null = null;
   private udid: string | null = null;
   private ctx: PanelContext | null = null;
-  private state: BarState = { device: "iPhone", app: "", status: "", loading: false, tab: "device", web: freshWebState() };
+  private state: BarState = { device: "iPhone", app: "", status: "", loading: false, tab: "device", web: freshWebState(), filled: true, expanded: false };
+  /** How the window is shared with Oerba's page (src/sim/split.ts): each tab's dragged width, its even split, and Expand. */
+  private split: SplitState;
+  /** Where in the grip a drag was taken, while one is under way. */
+  private grabbed: number | null = null;
   /** The tab shown, kept when the panel closes: it opens on the tab it was left on, while the app runs. */
   private tabNow: Tab = "device";
   /** The Browser tab's page. */
@@ -90,8 +106,9 @@ export class SimPanel {
   /** serve-sim. Replaced only by the self-test, with one that starts nothing. */
   server: SimServing = new SimServer();
 
-  constructor(private readonly policy: NavPolicy, private readonly safe: WebPreferences, private readonly hooks: PanelHooks) {
-    this.web = new PanelBrowser(policy, safe, { window: () => hooks.window(), forwards: (o, n) => hooks.forwards(o, n), changed: (w) => this.putWeb(w) });
+  constructor(private readonly policy: NavPolicy, private readonly safe: WebPreferences, private readonly hooks: PanelHooks, private readonly memory: SplitMemory = new SplitMemory(null)) {
+    this.split = { kept: { ...memory.kept }, even: {}, expanded: false };
+    this.web = new PanelBrowser(policy, safe, { window: () => hooks.window(), forwards: (o, n) => hooks.forwards(o, n), changed: (w) => this.putWeb(w), key: (i) => this.key(i, false) });
     this.server.onGone = () => this.lost();
     // The preview's session reaches serve-sim's origin and nothing else (previewRequestAllowed).
     session.fromPartition(SIM_PARTITION).webRequest.onBeforeRequest((details, callback) => {
@@ -99,8 +116,11 @@ export class SimPanel {
       if (!ok) refusals.push(`panel-request:${details.url.slice(0, 80)}`);
       callback({ cancel: !ok });
     });
-    const from = (e: IpcMainInvokeEvent): boolean =>
+    const from = (e: IpcMainInvokeEvent | IpcMainEvent): boolean =>
       this.bar !== null && e.sender === this.bar.webContents && isSimbarSender(e.senderFrame?.url, e.senderFrame === e.sender.mainFrame, this.policy);
+    // The grip's drag: where in the grip it was taken, then the pointer's place on the screen, many times a second; or an arrow key's
+    // step, while the grip has the keyboard.
+    ipcMain.on("simbar:resize", (e, phase: unknown, x: unknown) => { if (from(e)) this.resize(phase, x); });
     ipcMain.handle("simbar:get", (e) => (from(e) ? this.state : null));
     ipcMain.handle("simbar:act", async (e, action: unknown) => {
       if (!from(e)) return;
@@ -112,6 +132,8 @@ export class SimPanel {
       else if (action === "reload") this.web.reload();
       else if (action === "devtools") this.web.devtools();
       else if (action === "open-link") this.web.openHeld();
+      else if (action === "split") this.evenSplit();
+      else if (action === "expand") this.expand(!this.split.expanded);
       else if (typeof action === "string" && action.startsWith("size-")) {
         const size = SIZE_NAMES.find((n) => `size-${n}` === action);
         if (size) this.web.setSize(size);
@@ -130,9 +152,13 @@ export class SimPanel {
   setTab(tab: Tab, quiet = false): void {
     if (tab === this.tabNow) return;
     this.tabNow = tab;
+    // The Device tab never has the whole window: a phone needs none of it.
+    if (tab === "device") this.split = { ...this.split, expanded: false };
+    this.grabbed = null;
     // Closed, the tab is only remembered: the panel opens on it.
     if (!this.open) return;
-    this.layout();
+    // Each tab has its own width, so Oerba's page is laid out again with the panel.
+    this.hooks.relayout();
     this.put({ tab });
     if (quiet || this.aside) return;
     if (tab === "browser") { if (!this.web.target) this.hooks.browse(); }
@@ -218,12 +244,67 @@ export class SimPanel {
 
   private settle(was: boolean): void {
     if (this.aside === was) return;
+    // Stepping aside gives Oerba's page back the window, Expand or not.
+    if (this.aside) { this.split = { ...this.split, expanded: false }; this.grabbed = null; }
     this.layout();
     this.hooks.relayout();
   }
 
-  /** The width the panel takes from the window now: none while it is closed or stepped aside. */
-  width(windowWidth: number): number { return this.open && !this.aside ? panelWidth(windowWidth) : 0; }
+  /** The width the panel takes from the window now: none while it is closed or stepped aside; its tab's own while it is open, the
+      whole window while the Browser tab is expanded (src/sim/split.ts). */
+  width(windowWidth: number): number { return this.open && !this.aside ? columnWidth(windowWidth, this.tabNow, this.split) : 0; }
+
+  /** Whether the Browser tab has the whole window. */
+  get expanded(): boolean { return this.split.expanded; }
+
+  /** The Browser tab expanded to the whole window, its bar with it, or back beside Oerba's page. Only on the Browser tab, in its room. */
+  expand(on: boolean): void {
+    if (on && (this.tabNow !== "browser" || this.aside || !this.open)) return;
+    if (on === this.split.expanded) return;
+    this.split = { ...this.split, expanded: on };
+    this.grabbed = null;
+    this.hooks.relayout();
+    this.put({});
+  }
+
+  /** The grip double-clicked: the tab's column swaps between its own width and an even split. */
+  private evenSplit(): void {
+    if (this.split.expanded || this.aside) return;
+    const t = this.tabNow;
+    this.split = { ...this.split, even: { ...this.split.even, [t]: !this.split.even[t] } };
+    this.hooks.relayout();
+  }
+
+  /** The grip dragged: "start" with where in the grip it was taken, then "move" and "end" with the pointer's place on the screen;
+      or "nudge", an arrow key's step (positive widens the panel). The tab keeps the width it was left at, in the app's own file,
+      once the drag ends or the step is taken. */
+  private resize(phase: unknown, x: unknown): void {
+    const win = this.hooks.window();
+    if (!win || !this.bar || this.aside || this.split.expanded || typeof x !== "number" || !Number.isFinite(x)) return;
+    if (phase === "start") { this.grabbed = grabOffset(x); return; }
+    const [width = 0] = win.getContentSize();
+    let w: number;
+    if (phase === "nudge") {
+      if (Math.abs(x) !== NUDGE && Math.abs(x) !== LONG_NUDGE) return;
+      w = clampWidth(width, this.width(width) + x);
+    } else {
+      if (this.grabbed === null || (phase !== "move" && phase !== "end")) return;
+      w = dragWidth(width, x - win.getContentBounds().x, this.grabbed);
+    }
+    const t = this.tabNow;
+    this.split = { ...this.split, kept: { ...this.split.kept, [t]: w }, even: { ...this.split.even, [t]: false } };
+    this.hooks.relayout();
+    if (phase !== "move") { this.grabbed = null; this.memory.keep(t, w); }
+  }
+
+  /** A key the person pressed in the bar or the Browser tab's page, before either has it: ⇧⌘↩ expands the Browser tab or brings
+      Oerba's page back, and Esc in the bar brings it back too. Esc in the page is the page's own. True when the panel took it. */
+  private key(input: Electron.Input, inBar: boolean): boolean {
+    if (this.aside || this.tabNow !== "browser") return false;
+    if (isExpandKey(input)) { this.expand(!this.split.expanded); return true; }
+    if (inBar && this.split.expanded && input.type === "keyDown" && input.key === "Escape") { this.expand(false); return true; }
+    return false;
+  }
 
   /** Shows the panel for this device and this workspace's app (none, opened on its own), and starts serve-sim for it; a panel
       already open for another device moves to this one, and one already showing this device keeps its serve-sim and preview. */
@@ -297,6 +378,8 @@ export class SimPanel {
     if (!this.bar) {
       this.bar = new WebContentsView({ webPreferences: { ...this.safe, preload: path.join(__dirname, "preload-simbar.js") } });
       setRole(this.bar.webContents, "simbar");
+      const bar = this.bar;
+      bar.webContents.on("before-input-event", (e, input) => { if (this.bar === bar && this.key(input, true)) e.preventDefault(); });
       win.contentView.addChildView(this.bar);
       void this.bar.webContents.loadURL(this.policy.simbarUrl);
     }
@@ -323,21 +406,27 @@ export class SimPanel {
     this.bar.setVisible(!away);
     if (away) { this.preview?.setVisible(false); this.web.layout(null); return; }
     const [width = 0, height = 0] = win.getContentSize();
-    const w = panelWidth(width);
+    const w = this.width(width);
+    // The bar's view takes the column's whole height, its grip at its left edge (src/sim/split.ts), and what it shows below its
+    // rows is left of the grip; expanded, there is no grip.
+    const g = this.split.expanded ? 0 : GRIP;
+    this.bar.setBounds({ x: width - w, y: 0, width: w, height });
     if (this.tabNow === "browser") {
       // The bar fills the column behind the page, so that its own ground is what shows beside and below a phone's or a tablet's
       // page, and its words are seen while there is none; the simulator's picture is hidden, serve-sim going on.
-      this.bar.setBounds({ x: width - w, y: 0, width: w, height });
       this.preview?.setVisible(false);
-      this.web.layout({ x: width - w, y: WEB_BAR_HEIGHT, width: w, height: Math.max(0, height - WEB_BAR_HEIGHT) });
-      return;
+      this.web.layout({ x: width - w + g, y: WEB_BAR_HEIGHT, width: Math.max(0, w - g), height: Math.max(0, height - WEB_BAR_HEIGHT) });
+    } else {
+      this.web.layout(null);
+      // The bar fills the column until a preview has loaded: its page then shows the loading state, or why the panel is empty.
+      this.preview?.setBounds({ x: width - w + g, y: BAR_HEIGHT, width: Math.max(0, w - g), height: Math.max(0, height - BAR_HEIGHT) });
+      this.preview?.setVisible(this.previewReady);
     }
-    this.web.layout(null);
-    // The bar fills the column until a preview has loaded: its page then shows the loading state, or why the panel is empty.
-    this.bar.setBounds({ x: width - w, y: 0, width: w, height: this.preview && this.previewReady ? BAR_HEIGHT : height });
-    this.preview?.setBounds({ x: width - w, y: BAR_HEIGHT, width: w, height: Math.max(0, height - BAR_HEIGHT) });
-    this.preview?.setVisible(this.previewReady);
+    if (this.filled !== this.state.filled) this.put({});
   }
+
+  /** Whether nothing but the Browser tab's page lies over the bar's view below its rows: on Browser, or before the phone's picture. */
+  private get filled(): boolean { return this.tabNow === "browser" || !(this.preview !== null && this.previewReady); }
 
   /** Says what the panel is doing (a device starting) or why it did not, in the bar. Nothing while it is closed. */
   say(s: Partial<BarState>): void {
@@ -350,7 +439,7 @@ export class SimPanel {
     const win = this.hooks.window();
     if (!win || !this.bar || this.aside) return;
     const [width = 0] = win.getContentSize();
-    menu.popup({ window: win, x: width - panelWidth(width) + 8, y: BAR_HEIGHT });
+    menu.popup({ window: win, x: width - this.width(width) + GRIP + 8, y: BAR_HEIGHT });
   }
 
   /** Closes the panel and stops serve-sim. */
@@ -359,6 +448,8 @@ export class SimPanel {
     this.udid = null;
     this.ctx = null;
     this.roomKey = null;
+    this.split = { ...this.split, expanded: false };
+    this.grabbed = null;
     this.web.drop();
     this.dropPreview();
     const bar = this.bar;
@@ -400,7 +491,7 @@ export class SimPanel {
 
   /** Records what the bar says, the workspace and app always from the panel's context, and sends it to the bar if it is there. */
   private put(s: Partial<BarState>): void {
-    this.state = { ...this.state, ...s, app: this.ctx ? appLabel(this.ctx.name, this.ctx.remote) : "", tab: this.tabNow, web: { ...this.state.web, size: this.web.size } };
+    this.state = { ...this.state, ...s, app: this.ctx ? appLabel(this.ctx.name, this.ctx.remote) : "", tab: this.tabNow, web: { ...this.state.web, size: this.web.size }, filled: this.filled, expanded: this.split.expanded };
     if (this.bar && !this.bar.webContents.isDestroyed()) this.bar.webContents.send("simbar:state", this.state);
   }
 

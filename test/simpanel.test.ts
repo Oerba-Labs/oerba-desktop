@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { isSimbarSender, navigationAllowed, type NavPolicy } from "../src/policy/navigation";
 import { bundledFile, SIMBAR_URL } from "../src/policy/bundled";
-import { BAR_HEIGHT, isSimPage, panelWidth, previewRequestAllowed, previewUrl, readyLine, serveSimArgs, serveSimEnv, SERVE_SIM_VERSION, simOrigin } from "../src/sim/serve";
+import { BAR_HEIGHT, isSimPage, previewRequestAllowed, previewUrl, readyLine, serveSimArgs, serveSimEnv, SERVE_SIM_VERSION, simOrigin } from "../src/sim/serve";
 import { openInSimulator, showDevice, type Ran, type Runner } from "../src/sim/run";
 
 const UDID = "265CBECB-2CF9-4E96-A149-C2CAEFC1AE27";
@@ -95,10 +95,7 @@ test("the preview's requests reach serve-sim's origin alone", () => {
   assert.equal(previewRequestAllowed("http://127.0.0.1:3200/", null), false, "no preview running: no request");
 });
 
-test("the panel takes at most 440 points and never more than half the window", () => {
-  assert.equal(panelWidth(1200), 440);
-  assert.equal(panelWidth(700), 350);
-  assert.equal(panelWidth(0), 0);
+test("the bar is a strip above the phone's picture", () => {
   assert.ok(BAR_HEIGHT > 0 && BAR_HEIGHT < 60);
 });
 
@@ -121,14 +118,18 @@ test("with the panel, the sequence does not open Device Hub, and says which devi
   assert.ok(!calls.some((c) => c.startsWith("/usr/bin/open ")), calls.join("\n"));
 });
 
-test("the panel's bar offers its two tabs, the device and port buttons, the Browser tab's, and Close: no Pop out, in its page, its script or its bridge (taken off in 0.5.2)", () => {
+test("the panel's bar offers its two tabs, the device and port buttons, the Browser tab's, the grip and Close: no Pop out, in its page, its script or its bridge (taken off in 0.5.2)", () => {
   const page = readFileSync("static/simbar.html", "utf8");
-  assert.deepEqual([...page.matchAll(/<button\b[^>]*\bid="([^"]+)"/g)].map((m) => m[1]), ["tab-device", "tab-browser", "device", "port", "held", "close", "size-phone", "size-tablet", "size-desktop", "reload", "devtools"]);
+  assert.deepEqual([...page.matchAll(/<button\b[^>]*\bid="([^"]+)"/g)].map((m) => m[1]), ["tab-device", "tab-browser", "device", "port", "held", "close", "size-phone", "size-tablet", "size-desktop", "size-fill", "reload", "devtools", "expand"]);
+  assert.match(page, /<div id="grip" class="grip" role="separator" aria-orientation="vertical"/);
   // The bridge carries the bar's fixed words and no device or port: the pickers are made in the main process, from simctl's own list
   // and from what the workspace listens on.
   const preload = readFileSync("src/preload-simbar.ts", "utf8");
   assert.ok(/act: \(action: Action\)/.test(preload) && /ACTIONS\.includes\(action\) \? action : ""/.test(preload));
-  assert.match(preload, /const ACTIONS: readonly string\[\] = \["devices", "close", "tab-device", "tab-browser", "ports", "reload", "devtools", "size-phone", "size-tablet", "size-desktop", "open-link"\];/);
+  assert.match(preload, /const ACTIONS: readonly string\[\] = \["devices", "close", "tab-device", "tab-browser", "ports", "reload", "devtools", "size-phone", "size-tablet", "size-desktop", "size-fill", "open-link", "split", "expand"\];/);
+  // The grip's drag carries a phase of four words and one number, and nothing else.
+  assert.match(preload, /const PHASES: readonly string\[\] = \["start", "move", "end", "nudge"\];/);
+  assert.match(preload, /if \(PHASES\.includes\(phase\) && typeof x === "number" && Number\.isFinite\(x\)\) ipcRenderer\.send\("simbar:resize", phase, x\);/);
   for (const f of ["static/simbar.html", "src/renderer/simbar.ts", "src/preload-simbar.ts", "src/sim/panel.ts"]) {
     assert.ok(!/"popout"|popOut\(/.test(readFileSync(f, "utf8")), f);
   }

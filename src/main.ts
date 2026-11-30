@@ -28,6 +28,7 @@ import { desktopToken, devPanelStateJs } from "./policy/desktoplink";
 import { SimPanel, type Tab } from "./sim/panel";
 import type { WebTarget } from "./sim/webview";
 import { DeviceMemory } from "./sim/remember";
+import { SplitMemory } from "./sim/split";
 import { onDemandPorts, wsKey } from "./present/ports";
 
 // Before anything loads: a packaged app opened with a command-line switch (a debugger port, no sandbox, no web security)
@@ -278,6 +279,10 @@ app.whenReady().then(() => {
     });
     return r.response === 0;
   };
+  // Which device each workspace was last opened on, and the width each of the panel's tabs was dragged to: files of the app's own,
+  // or, for the self-test, in a scratch folder, so that a run never touches the person's.
+  const scratch = __SELFTEST__ && config.selftest ? mkdtempSync(path.join(tmpdir(), "oerba-selftest-")) : null;
+  if (__SELFTEST__ && scratch) app.on("will-quit", () => { rmSync(scratch, { recursive: true, force: true }); });
   panel = new SimPanel(policy, SAFE, {
     window: () => win, relayout, choose: () => { void presence?.chooseDevice(); }, changed: () => { presence?.redraw(); tellPage(); },
     refuse: () => (app.isPackaged && !app.isInApplicationsFolder() ? "Move Oerba to Applications, open it from there, and press Open in iOS Simulator again." : null),
@@ -285,11 +290,7 @@ app.whenReady().then(() => {
     ports: () => { void presence?.choosePort(); },
     deviceTab: () => { void presence?.deviceTab(); },
     forwards: (owner, name) => relay.list().filter((f) => wsKey(f.owner, f.name) === wsKey(owner, name)).map((f) => f.local),
-  });
-  // Which device each workspace was last opened on: a file of the app's own, or, for the self-test, one in a scratch folder, so
-  // that a run never touches the person's.
-  const scratch = __SELFTEST__ && config.selftest ? mkdtempSync(path.join(tmpdir(), "oerba-selftest-")) : null;
-  if (__SELFTEST__ && scratch) app.on("will-quit", () => { rmSync(scratch, { recursive: true, force: true }); });
+  }, new SplitMemory(path.join(scratch ?? app.getPath("userData"), "panel.json")));
   const memory = new DeviceMemory(path.join(scratch ?? app.getPath("userData"), "devices.json"));
   const devPanel = {
     show: (udid: string, name: string, ctx: { owner: string; name: string; remote: number } | null) => { showWindow(); return panel ? panel.show(udid, name, ctx) : Promise.resolve(); },
@@ -322,7 +323,7 @@ app.whenReady().then(() => {
   showSetup();
   if (__SELFTEST__ && config.selftest) {
     // Loaded only for an unpackaged app given --selftest (config.ts): the self-test is not in the packaged code path.
-    void import("./selftest").then((m) => m.runSelftest({ config, policy, getWin: () => win, getSetup: () => setupView, getOerba: () => oerbaView, getPresence: () => presence, getUpdater: () => updater, getRelay: () => relay, openPalette, getUpdateWindow: () => updateWindow, setEngine: (e) => { testEngine = e; }, setIdle: (i) => { testIdle = i; }, SAFE, fit, getPanel: () => panel, dropScratch: () => { if (scratch) rmSync(scratch, { recursive: true, force: true }); } }));
+    void import("./selftest").then((m) => m.runSelftest({ config, policy, getWin: () => win, getSetup: () => setupView, getOerba: () => oerbaView, getPresence: () => presence, getUpdater: () => updater, getRelay: () => relay, openPalette, getUpdateWindow: () => updateWindow, setEngine: (e) => { testEngine = e; }, setIdle: (i) => { testIdle = i; }, SAFE, fit, getPanel: () => panel, getScratch: () => scratch, dropScratch: () => { if (scratch) rmSync(scratch, { recursive: true, force: true }); } }));
   }
   app.on("activate", () => { if (!win) { win = createWindow(); showSetup(); } else showWindow(); });
 });

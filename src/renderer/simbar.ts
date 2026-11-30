@@ -2,23 +2,26 @@
    device picker, which the main process makes from simctl's own list; no device is named from here), the workspace and app it
    shows and what the panel is doing; on Browser, the port button (the main process makes its picker from what the workspace
    listens on; no port is named from here), a link out of the page held for a press (its host, the address in its title),
-   the sizes, Reload and DevTools; and Close. Every word from the main process is set with
-   textContent. */
+   the sizes, Reload, DevTools and Expand; and Close. Down its left edge, the grip (0.7.1), dragged to share the window with Oerba's
+   page, double-clicked for an even split, or moved by the arrow keys; it says only where the pointer is, and the main process
+   decides the width (src/sim/split.ts). Every word from the main process is set with textContent. */
 
 type Tab = "device" | "browser";
-type Size = "phone" | "tablet" | "desktop";
+type Size = "phone" | "tablet" | "desktop" | "fill";
 interface WebState { label: string; size: Size; status: string; loading: boolean; shown: boolean; devtools: boolean; refused: number; held: string }
-interface BarState { device: string; app: string; status: string; loading: boolean; tab: Tab; web: Partial<WebState> }
-type Action = "devices" | "close" | "tab-device" | "tab-browser" | "ports" | "reload" | "devtools" | "size-phone" | "size-tablet" | "size-desktop" | "open-link";
+interface BarState { device: string; app: string; status: string; loading: boolean; tab: Tab; web: Partial<WebState>; filled: boolean; expanded: boolean }
+type Action = "devices" | "close" | "tab-device" | "tab-browser" | "ports" | "reload" | "devtools" | "size-phone" | "size-tablet" | "size-desktop" | "size-fill" | "open-link" | "split" | "expand";
+type Phase = "start" | "move" | "end" | "nudge";
 interface Bridge {
   getState(): Promise<unknown>;
   onState(cb: (state: unknown) => void): void;
   act(action: Action): Promise<void>;
+  resize(phase: Phase, x: number): void;
 }
 
 const bridge = (window as unknown as { oerbaSimbar?: Bridge }).oerbaSimbar;
 const el = (id: string): HTMLElement => document.getElementById(id)!;
-const SIZES: readonly Size[] = ["phone", "tablet", "desktop"];
+const SIZES: readonly Size[] = ["phone", "tablet", "desktop", "fill"];
 
 function draw(raw: unknown): void {
   if (typeof raw !== "object" || raw === null) return;
@@ -26,6 +29,12 @@ function draw(raw: unknown): void {
   const web = (typeof s.web === "object" && s.web !== null ? s.web : {}) as Partial<WebState>;
   const tab: Tab = s.tab === "browser" ? "browser" : "device";
   document.body.classList.toggle("web", tab === "browser");
+  document.body.classList.toggle("filled", s.filled !== false);
+  const expanded = tab === "browser" && s.expanded === true;
+  document.body.classList.toggle("expanded", expanded);
+  el("expand").textContent = expanded ? "Restore" : "Expand";
+  el("expand").setAttribute("aria-pressed", String(expanded));
+  el("expand").title = expanded ? "Bring Oerba's page back (\u21E7\u2318\u21A9, or Esc here)" : "Give the page the whole window (\u21E7\u2318\u21A9)";
   el("tab-device").setAttribute("aria-selected", String(tab === "device"));
   el("tab-browser").setAttribute("aria-selected", String(tab === "browser"));
 
@@ -76,4 +85,46 @@ if (bridge) {
   on("devtools", "devtools");
   on("held", "open-link");
   for (const n of SIZES) on(`size-${n}`, `size-${n}`);
+  on("expand", "expand");
+
+  // The grip. A press says where in the grip it was taken; each move after it, once a frame, where the pointer is on the screen
+  // (the bar moves under it as the panel widens); letting go, where it ended. The pointer is held by the grip while it is pressed,
+  // so the drag goes on over Oerba's page.
+  const grip = el("grip");
+  let dragging = false;
+  let lastX = 0;
+  let frame = 0;
+  grip.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    dragging = true;
+    lastX = e.screenX;
+    try { grip.setPointerCapture(e.pointerId); } catch { /* the drag still follows while the pointer is over the grip */ }
+    document.body.classList.add("dragging");
+    bridge.resize("start", e.clientX);
+  });
+  grip.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    lastX = e.screenX;
+    if (frame === 0) frame = requestAnimationFrame(() => { frame = 0; if (dragging) bridge.resize("move", lastX); });
+  });
+  const end = (e: PointerEvent): void => {
+    if (!dragging) return;
+    dragging = false;
+    if (frame !== 0) { cancelAnimationFrame(frame); frame = 0; }
+    if (e.type === "pointerup") lastX = e.screenX;
+    document.body.classList.remove("dragging");
+    bridge.resize("end", lastX);
+  };
+  grip.addEventListener("pointerup", end);
+  grip.addEventListener("pointercancel", end);
+  grip.addEventListener("lostpointercapture", end);
+  grip.addEventListener("dblclick", () => { void bridge.act("split"); });
+  // The arrow keys move the grip: left widens the panel, right narrows it; with Shift, a long step.
+  grip.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const step = e.shiftKey ? 64 : 16;
+    bridge.resize("nudge", e.key === "ArrowLeft" ? step : -step);
+  });
 }

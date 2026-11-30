@@ -80,11 +80,5 @@ export function previewRequestAllowed(url: string, origin: string | null): boole
   return (u.protocol === "http:" || u.protocol === "ws:") && u.host === o.host;
 }
 
-/** The panel's width beside Oerba's page: enough for an iPhone at a useful size and serve-sim's controls, and never more than
-    half the window, so Oerba's page keeps the larger part. */
-export function panelWidth(windowWidth: number): number {
-  return Math.max(0, Math.min(440, Math.floor(windowWidth / 2)));
-}
-
 /** The panel's own bar, above the preview: the device's name and Close. */
 export const BAR_HEIGHT = 36;

@@ -3,7 +3,9 @@
 
 import dgram from "node:dgram";
 import http from "node:http";
-import { app, autoUpdater as squirrel, BrowserWindow, session, webContents, WebContentsView, type WebPreferences } from "electron";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { app, autoUpdater as squirrel, BrowserWindow, ipcMain, session, webContents, WebContentsView, type WebPreferences } from "electron";
 import type { Config } from "./config";
 import type { NavPolicy } from "./policy/navigation";
 import type { Presence } from "./present/presence";
@@ -16,7 +18,7 @@ import type { Item } from "./present/notify";
 import { desktop, external, refusals, setRole } from "./shell/hardening";
 import { simulator, type Runner } from "./sim/run";
 import type { SimPanel } from "./sim/panel";
-import { panelWidth } from "./sim/serve";
+import { clampWidth, DEVICE_WIDTH, evenWidth, GRIP } from "./sim/split";
 import { WEB_BAR_HEIGHT } from "./sim/browse";
 
 export interface Hooks {
@@ -35,11 +37,15 @@ export interface Hooks {
   SAFE: WebPreferences;
   fit(view: WebContentsView): void;
   getPanel(): SimPanel | null;
+  /** The run's scratch folder, where the panel keeps its widths and the device memory its file. */
+  getScratch(): string | null;
   /** Removes the run's scratch folder (the device memory's): app.exit skips will-quit. */
   dropScratch(): void;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** The Device tab's width, never dragged: a phone's, as before 0.7.1 (src/sim/split.ts). */
+const deviceW = (w: number): number => Math.min(DEVICE_WIDTH, Math.floor(w / 2));
 
 async function until<T>(what: string, f: () => T | Promise<T>, ms = 15_000): Promise<NonNullable<T>> {
   const end = Date.now() + ms;
@@ -256,7 +262,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         await presence.openInSimulator("alice", "demo", 8081);
         check("with Expo Go there, the address was opened and Device Hub was not", calls.includes(`/usr/bin/xcrun simctl openurl ${SIM} exp://127.0.0.1:${h.getRelay().list().find((x) => x.remote === 8081)?.local ?? 0}`) && !calls.some((c) => c.startsWith("/usr/bin/open ")), calls.join(" | "));
         check("the panel opened for that device", panel.open && started.join() === SIM, started.join());
-        check("Oerba's page gave the panel its width, and no more", oerba.getBounds().width === W - panelWidth(W) && before === W, `${before} -> ${oerba.getBounds().width} of ${W}`);
+        check("Oerba's page gave the panel its width, and no more", oerba.getBounds().width === W - deviceW(W) && before === W, `${before} -> ${oerba.getBounds().width} of ${W}`);
         const bar = await until("the panel's bar", () => webContents.getAllWebContents().find((w) => w.getURL() === h.policy.simbarUrl));
         const said = await until("the bar's words", async () => { const t = String(await bar.executeJavaScript("document.getElementById('status').textContent")); return t.includes("stand-in") ? t : null; });
         check("the bar says why the panel could not start, and offers no Pop out", said.includes("a stand-in starts nothing") && !said.includes("Pop out"), said);
@@ -284,7 +290,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         await presence.openInSimulator("alice", "demo", 8081);
         check("the next press for that workspace uses the device it was last opened on", calls.slice(c2).some((c) => opened(c, SIM2)), calls.slice(c2).join(" | "));
         const buttons = String(await bar.executeJavaScript("(document.getElementById('popout') === null) + ':' + [...document.querySelectorAll('button')].map((b) => b.id).join()"));
-        check("the bar's buttons are its two tabs, the device, the Browser tab's, and Close, and no Pop out", buttons === "true:tab-device,tab-browser,device,port,held,close,size-phone,size-tablet,size-desktop,reload,devtools", buttons);
+        check("the bar's buttons are its two tabs, the device, the Browser tab's, and Close, and no Pop out", buttons === "true:tab-device,tab-browser,device,port,held,close,size-phone,size-tablet,size-desktop,size-fill,reload,devtools,expand", buttons);
         check("no preview was made, and none may be loaded", h.policy.simOrigin === null && !webContents.getAllWebContents().some((w) => w.getURL().startsWith("http://127.0.0.1:3200")));
         check("the bar has a bridge, and Oerba's page still has none", await bar.executeJavaScript("typeof window.oerbaSimbar === 'object'") === true && await oerba.webContents.executeJavaScript("typeof window.oerbaSimbar") === "undefined");
         await bar.executeJavaScript("document.getElementById('close').click(); 1");
@@ -415,19 +421,19 @@ export async function runSelftest(h: Hooks): Promise<void> {
         await presence.openInSimulator("alice", "demo", 8081);
         await until("the page taken to alice/demo's room, and the panel shown there", async () => (await hashNow()) === "#/ws/alice/demo" && !panel.aside);
         check("an app opened from the menu bar, away from its room, takes Oerba's page there, and the panel shows beside it",
-          panel.open && !panel.aside && panel.room === "alice/demo" && oerba.getBounds().width === W - panelWidth(W), `${await hashNow()} ${panel.room} ${oerba.getBounds().width}`);
+          panel.open && !panel.aside && panel.room === "alice/demo" && oerba.getBounds().width === W - deviceW(W), `${await hashNow()} ${panel.room} ${oerba.getBounds().width}`);
         check("  and the page is told the panel is alice/demo's", (await oerba.webContents.executeJavaScript("window.__dpw")).includes("alice/demo"), JSON.stringify(await oerba.webContents.executeJavaScript("window.__dpw")));
         const startedBefore = started.length;
         await go("#/", true);
         check("leaving the room, the panel steps aside: still open, Oerba's page has the whole width", panel.open && panel.context?.name === "demo" && oerba.getBounds().width === W, String(oerba.getBounds().width));
         await go("#/ws/alice/demo/editor", false);
         check("back in the room, at a door too, the panel is there as it was, nothing started again",
-          panel.open && panel.context?.name === "demo" && oerba.getBounds().width === W - panelWidth(W) && started.length === startedBefore, `${started.length} ${startedBefore}`);
+          panel.open && panel.context?.name === "demo" && oerba.getBounds().width === W - deviceW(W) && started.length === startedBefore, `${started.length} ${startedBefore}`);
         await go("#/ws/bob/other", true);
         check("in another room the panel is aside, still alice/demo's", panel.room === "alice/demo");
         await presence.devPanelFrom({ owner: "bob", name: "other" });
         check("that room's button moves the panel there, with no app in it",
-          panel.open && !panel.aside && panel.room === "bob/other" && panel.context === null && oerba.getBounds().width === W - panelWidth(W), `${panel.room} ${panel.aside}`);
+          panel.open && !panel.aside && panel.room === "bob/other" && panel.context === null && oerba.getBounds().width === W - deviceW(W), `${panel.room} ${panel.aside}`);
         check("  and the page is told it is bob/other's now", (await oerba.webContents.executeJavaScript("window.__dpw")).at(-1) === "bob/other", JSON.stringify(await oerba.webContents.executeJavaScript("window.__dpw")));
         await go("#/ws/alice/demo", true);
         check("so in alice/demo's room it is aside", panel.open && panel.aside && oerba.getBounds().width === W);
@@ -439,7 +445,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         await go("#/", false);
         await presence.toggleDevPanel();
         await go("#/ws/bob/other", false);
-        check("pressed outside any room, it belongs to none and follows the page", panel.open && panel.room === null && !panel.aside && oerba.getBounds().width === W - panelWidth(W));
+        check("pressed outside any room, it belongs to none and follows the page", panel.open && panel.room === null && !panel.aside && oerba.getBounds().width === W - deviceW(W));
         await presence.toggleDevPanel();
         check("  and closes", !panel.open);
         // 4g'. The Browser tab (0.7.0): a workspace's web page through its forward, at a phone's, a tablet's and a desktop's size, with
@@ -462,7 +468,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
           check("the bar names the workspace and port, Browser selected, Reload ready, and fills the column behind the page", words === `demo · 5173|true|false|${H2}`, words);
           const pb = panel.web.contents ? (panel.web as unknown as { view: WebContentsView }).view.getBounds() : null;
           const sized = async (): Promise<string> => String(await page.executeJavaScript("innerWidth"));
-          check("at a phone's size, the page lays out 390 wide, below the bar's two rows, inside the column", await sized() === "390" && !!pb && pb.y === WEB_BAR_HEIGHT && pb.x >= W - panelWidth(W) && pb.x + pb.width <= W, `${await sized()} ${JSON.stringify(pb)}`);
+          check("at a phone's size, the page lays out 390 wide, below the bar's two rows, inside the column", await sized() === "390" && !!pb && pb.y === WEB_BAR_HEIGHT && pb.x >= W - evenWidth(W) + GRIP && panel.width(W) === evenWidth(W) && pb.x + pb.width <= W, `${await sized()} ${JSON.stringify(pb)}`);
           await barW.executeJavaScript("document.getElementById('size-tablet').click(); 1");
           await until("a tablet's size", async () => (await sized()) === "820");
           await barW.executeJavaScript("document.getElementById('size-desktop').click(); 1");
@@ -474,6 +480,69 @@ export async function runSelftest(h: Hooks): Promise<void> {
           check("Reload loads the page again, at the size it was", await sized() === "1280");
           await barW.executeJavaScript("document.getElementById('size-phone').click(); 1");
           await until("a phone's size again", async () => (await sized()) === "390");
+          // 0.7.1: the person sizes the panel. Fill lays the page out at the column's own width, at life size; the grip, dragged, moves
+          // the panel's edge, and the tab keeps that width in the app's own file; the Device tab keeps its own; a double-click swaps it
+          // with an even split, and the arrow keys step it; Expand gives the page the window, by the button or the person's ⇧⌘↩, and
+          // Esc in the bar brings Oerba's page back. The page can reach none of it.
+          {
+            const ow = (): number => oerba.getBounds().width;
+            const gripShown = async (): Promise<boolean> => (await barW.executeJavaScript("getComputedStyle(document.getElementById('grip')).display")) !== "none";
+            check("the Browser tab opened at half the window, its grip at the panel's edge", panel.width(W) === evenWidth(W) && ow() === W - evenWidth(W) && await gripShown(), `${panel.width(W)} ${ow()} of ${W}`);
+            await barW.executeJavaScript("document.getElementById('size-fill').click(); 1");
+            await until("Fill's size", async () => (await sized()) === String(evenWidth(W) - GRIP));
+            check("Fill lays the page out at the column's own width, less the grip, at life size", page.getZoomFactor() === 1 && await barW.executeJavaScript("document.getElementById('size-fill').getAttribute('aria-pressed')") === "true");
+            const target = clampWidth(W, Math.round(W * 0.6));
+            const cx = win.getContentBounds().x;
+            const sx = cx + W - target + 3;
+            await barW.executeJavaScript(`(() => { const g = document.getElementById('grip'); const at = (t, x) => g.dispatchEvent(new PointerEvent(t, { bubbles: true, button: 0, pointerId: 1, isPrimary: true, clientX: 3, screenX: x })); at('pointerdown', ${cx + W - evenWidth(W) + 3}); at('pointermove', ${sx - 40}); at('pointermove', ${sx}); at('pointerup', ${sx}); return 1; })()`);
+            await until("the grip dragged", () => panel.width(W) === target && ow() === W - target);
+            await until("the page following the column", async () => (await sized()) === String(target - GRIP));
+            const file = path.join(h.getScratch() ?? "", "panel.json");
+            const kept = await until("the width kept", () => { try { return JSON.parse(readFileSync(file, "utf8")) as { kept: Record<string, number> }; } catch { return null; } });
+            check("dragged, the panel's edge follows the pointer, Oerba's page and the Filled page with it, and the Browser tab keeps its width in the app's own file", kept.kept.browser === target && kept.kept.device === undefined, `${panel.width(W)} ${ow()} ${await sized()} ${JSON.stringify(kept)}`);
+            panel.setTab("device", true);
+            const deviceWidth = panel.width(W);
+            const deviceOerba = ow();
+            panel.setTab("browser", true);
+            check("the Device tab keeps its own width, and the Browser tab comes back at its kept one", deviceWidth === deviceW(W) && deviceOerba === W - deviceW(W) && panel.width(W) === target && ow() === W - target, `${deviceWidth} ${deviceOerba} ${panel.width(W)}`);
+            await barW.executeJavaScript("document.getElementById('grip').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); 1");
+            await until("an even split", () => panel.width(W) === evenWidth(W) && ow() === W - evenWidth(W));
+            await barW.executeJavaScript("document.getElementById('grip').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); 1");
+            await until("the kept width again", () => panel.width(W) === target);
+            check("a double-click on the grip swaps the kept width with an even split, and back", true);
+            await barW.executeJavaScript("document.getElementById('grip').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); 1");
+            await until("a step wider", () => panel.width(W) === target + 16);
+            await barW.executeJavaScript("document.getElementById('grip').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); 1");
+            await until("a step back", () => panel.width(W) === target);
+            check("the arrow keys step the grip, the width kept", (JSON.parse(readFileSync(file, "utf8")) as { kept: Record<string, number> }).kept.browser === target);
+            // The page has no bridge to the grip, and a message as if from it is not the bar's; nor is a key the page makes up.
+            const fake = { sender: page, senderFrame: page.mainFrame } as unknown as Electron.IpcMainEvent;
+            ipcMain.emit("simbar:resize", fake, "start", 3);
+            ipcMain.emit("simbar:resize", fake, "end", cx + 10);
+            await page.executeJavaScript("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, shiftKey: true, bubbles: true })); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, shiftKey: true })); 1");
+            await sleep(200);
+            check("the page can move neither the grip nor Expand: a message from it is not the bar's, and a key it makes up is its own", panel.width(W) === target && !panel.expanded && ow() === W - target, `${panel.width(W)} ${panel.expanded}`);
+            await barW.executeJavaScript("document.getElementById('expand').click(); 1");
+            await until("expanded", () => panel.expanded && ow() === 0 && panel.width(W) === W);
+            await until("the page across the window", async () => (await sized()) === String(W));
+            const eb = (panel.web as unknown as { view: WebContentsView }).view.getBounds();
+            const eWords = String(await barW.executeJavaScript("document.getElementById('expand').textContent + '|' + document.getElementById('expand').getAttribute('aria-pressed') + '|' + innerWidth"));
+            check("Expand gives the page the whole window below the bar, with no grip, and the button says Restore", eb.x === 0 && eb.width === W && eb.y === WEB_BAR_HEIGHT && !(await gripShown()) && eWords === `Restore|true|${W}`, `${JSON.stringify(eb)} ${eWords}`);
+            page.focus();
+            page.sendInputEvent({ type: "keyDown", keyCode: "Enter", modifiers: ["shift", "meta"] });
+            await until("restored by the key in the page", () => !panel.expanded && panel.width(W) === target && ow() === W - target);
+            page.sendInputEvent({ type: "keyDown", keyCode: "Enter", modifiers: ["shift", "meta"] });
+            await until("expanded by the key in the page", () => panel.expanded && ow() === 0);
+            barW.focus();
+            barW.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
+            await until("restored by Esc in the bar", () => !panel.expanded && panel.width(W) === target);
+            page.focus();
+            page.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
+            await sleep(150);
+            check("the person's ⇧⌘↩ in the page expands it and brings Oerba back; Esc in the bar brings it back; Esc in the page is the page's", !panel.expanded && panel.width(W) === target);
+            await barW.executeJavaScript("document.getElementById('size-phone').click(); 1");
+            await until("a phone's size once more", async () => (await sized()) === "390");
+          }
           // A stranger: no bridge, its workspace's own session in memory, nothing of it in Oerba's or another workspace's.
           check("the page has no bridge and no Node", await page.executeJavaScript("[typeof window.oerbaSimbar, typeof window.oerbaSetup, typeof require, typeof process].join()") === "undefined,undefined,undefined,undefined");
           const own = session.fromPartition("oerba-browser:alice/demo");
@@ -590,9 +659,12 @@ export async function runSelftest(h: Hooks): Promise<void> {
           await barW.executeJavaScript("document.getElementById('devtools').click(); 1");
           await until("DevTools closed", () => !page.isDevToolsOpened());
           check("pressed again, DevTools closed", true);
-          // Moved to another room, the page goes, and the tab says why; back, it is shown again on the port last shown.
+          // Moved to another room, the page goes, and the tab says why; back, it is shown again on the port last shown. Expanded when
+          // it left, Oerba's page has the window back.
+          await barW.executeJavaScript("document.getElementById('expand').click(); 1");
+          await until("expanded before leaving", () => panel.expanded);
           await go("#/ws/bob/other", true);
-          check("in another room the panel is aside, the page hidden and kept", panel.aside && panel.web.target?.name === "demo");
+          check("in another room the panel is aside, the page hidden and kept, and Expand let go", panel.aside && panel.web.target?.name === "demo" && !panel.expanded && oerba.getBounds().width === W);
           await presence.devPanelFrom({ owner: "bob", name: "other" });
           await until("the page gone", () => panel.web.target === null);
           const why = String(await barW.executeJavaScript("document.getElementById('note').textContent"));
@@ -600,7 +672,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
           await go("#/ws/alice/demo", true);
           await presence.devPanelFrom({ owner: "alice", name: "demo" });
           await until("alice/demo's page again", () => panel.web.target?.name === "demo" && !!panel.web.contents);
-          check("moved back, it shows alice/demo's page on the port last shown", panel.web.target?.remote === 5173 && panel.tab === "browser");
+          check("moved back, it shows alice/demo's page on the port last shown, beside Oerba's page at the width it was left at", panel.web.target?.remote === 5173 && panel.tab === "browser" && !panel.expanded && oerba.getBounds().width === W - panel.width(W) && panel.width(W) > deviceW(W));
           // Its forward stopped, the page goes.
           const fid = h.getRelay().list().find((f) => f.owner === "alice" && f.remote === 5173)?.id ?? "";
           await h.getRelay().stop(fid);
@@ -837,7 +909,8 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("a long host is shown by its end, where its own domain is", (await held()).startsWith("\u2197 \u2026") && (await held()).split("|")[0]!.endsWith("aaa.evil.example"), await held());
         // Its own navigation lets the held link go.
         page.reload();
-        await until("the held link let go on reload", async () => (await held()) === "");
+        // Pressed only once the page has loaded again: a press while it loads finds the old page's link, or none.
+        await until("the held link let go on reload, and the page loaded", async () => (await held()) === "" && !page.isLoading());
         check("reloaded, the page's held link is let go", true);
         await clickIn("own");
         await until("its own link followed", () => page.getURL() === `${at}two` && !page.isLoading());

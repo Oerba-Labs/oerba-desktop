@@ -12,15 +12,17 @@ import { WEB_PORTS } from "../policy/browser";
 import { METRO_PORTS } from "./decide";
 import { workspaceKey } from "./remember";
 
-export type Size = "phone" | "tablet" | "desktop";
-export const SIZE_NAMES: readonly Size[] = ["phone", "tablet", "desktop"];
+export type Size = "phone" | "tablet" | "desktop" | "fill";
+export const SIZE_NAMES: readonly Size[] = ["phone", "tablet", "desktop", "fill"];
 
 /** The page's size in CSS pixels at each: an iPhone's (393 by 852 is the iPhone 16's; 390 by 844 the 12 to 15's), an iPad Air's,
-    and a laptop's width with the column's height, so that a desktop page is seen whole across and scrolls down as it would. */
-export const SIZES: Readonly<Record<Size, { width: number; height: number | null }>> = {
+    and a laptop's width with the column's height, so that a desktop page is seen whole across and scrolls down as it would; and
+    Fill (0.7.1), the column's own width and height at life size, so that dragging the panel's edge shows the page's layout follow. */
+export const SIZES: Readonly<Record<Size, { width: number | null; height: number | null }>> = {
   phone: { width: 390, height: 844 },
   tablet: { width: 820, height: 1180 },
   desktop: { width: 1280, height: null },
+  fill: { width: null, height: null },
 };
 
 /** Chromium's smallest zoom factor: a page drawn smaller than a quarter of its size is not drawn so. */
@@ -39,6 +41,7 @@ export function browserFrame(size: Size, column: Rect): Rect & { zoom: number } 
   const w = Math.max(0, column.width);
   const h = Math.max(0, column.height);
   if (w === 0 || h === 0) return { x: column.x, y: column.y, width: 0, height: 0, zoom: 1 };
+  if (s.width === null) return { x: column.x, y: column.y, width: w, height: h, zoom: 1 };
   const fit = s.height === null ? w / s.width : Math.min(w / s.width, h / s.height);
   const width = Math.min(w, Math.max(1, Math.round(s.width * Math.max(MIN_ZOOM, Math.min(1, fit)))));
   // The zoom is the drawn width's own, so that the page's width in CSS pixels is the size's exactly, not a pixel short of it.

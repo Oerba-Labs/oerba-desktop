@@ -56,6 +56,8 @@ export interface WebHooks {
   forwards(owner: string, name: string): number[];
   /** What the bar says of the tab changed. */
   changed(s: Partial<WebState>): void;
+  /** A key the person pressed in the page, before the page has it: true when the panel took it (Expand's, src/sim/split.ts). */
+  key?(input: Electron.Input): boolean;
 }
 
 export class PanelBrowser {
@@ -125,6 +127,8 @@ export class PanelBrowser {
       });
       wc.on("devtools-opened", () => { if (mine()) this.hooks.changed({ devtools: true }); });
       wc.on("devtools-closed", () => { if (mine()) this.hooks.changed({ devtools: false }); });
+      // Expand's key reaches the panel even while the page has the keyboard; the page never sees it.
+      wc.on("before-input-event", (e, input) => { if (mine() && this.hooks.key?.(input)) e.preventDefault(); });
     }
     this.place();
     this.hooks.changed({ label: webLabel(t.name, t.remote), status: "", shown: true, loading: true, refused: 0, held: "" });

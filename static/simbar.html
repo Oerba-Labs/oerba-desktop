@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="simbar.css">
 </head>
 <body>
+<div id="grip" class="grip" role="separator" aria-orientation="vertical" aria-label="Resize the dev panel" tabindex="0" title="Drag to resize. Double-click for an even split."></div>
 <header>
   <div class="tabs" role="tablist" aria-label="Dev panel">
     <button id="tab-device" type="button" role="tab" aria-selected="true" title="The device: a workspace's app on a simulator">Device</button>
@@ -30,10 +31,12 @@
     <button id="size-phone" type="button" aria-pressed="true" title="A phone's size, 390 by 844">Phone</button>
     <button id="size-tablet" type="button" aria-pressed="false" title="A tablet's size, 820 by 1180">Tablet</button>
     <button id="size-desktop" type="button" aria-pressed="false" title="A desktop's width, 1280">Desktop</button>
+    <button id="size-fill" type="button" aria-pressed="false" title="The panel's own width, at life size: drag its edge to see the page follow">Fill</button>
   </div>
   <span class="spacer"></span>
   <button id="reload" type="button" title="Reload the page">Reload</button>
   <button id="devtools" type="button" aria-pressed="false" title="DevTools for the page, in a window of its own">DevTools</button>
+  <button id="expand" type="button" aria-pressed="false" title="Give the page the whole window (&#x21E7;&#x2318;&#x21A9;)">Expand</button>
 </nav>
 <main id="body" aria-live="polite">
   <div class="spin" aria-hidden="true"></div>

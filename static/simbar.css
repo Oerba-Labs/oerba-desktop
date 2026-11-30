@@ -20,7 +20,19 @@
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 body { margin: 0; background: var(--surface); color: var(--ink); font: 13px/1.4 var(--sans); -webkit-font-smoothing: antialiased; overflow: hidden; user-select: none; }
-header { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-left: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+header { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--rule); }
+
+/* The grip (0.7.1): the panel's left edge, the whole height of the column, dragged to share the window with Oerba's page. Its rule is
+   the panel's edge; a pill shows on hover, and while it has the keyboard. The rest of the bar sits to its right. Expanded, there is
+   no grip and no edge. */
+body { padding-left: 6px; }
+.grip { position: fixed; left: 0; top: 0; bottom: 0; width: 6px; cursor: col-resize; border-right: 1px solid var(--rule); background: var(--surface); touch-action: none; z-index: 1; }
+.grip::after { content: ""; position: absolute; left: 1px; top: 50%; width: 3px; height: 36px; margin-top: -18px; border-radius: 2px; background: var(--rule); opacity: 0; transition: opacity 120ms; }
+.grip:hover::after, .grip:focus-visible::after, body.dragging .grip::after { opacity: 1; background: var(--accent); }
+.grip:focus-visible { outline: none; }
+body.dragging, body.dragging * { cursor: col-resize; }
+body.expanded { padding-left: 0; }
+body.expanded .grip { display: none; }
 .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 button.device { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 55%; border-color: transparent; padding: 3px 6px; }
 .caret { color: var(--muted); font-size: 11px; }
@@ -46,7 +58,7 @@ button:disabled:hover { background: var(--surface); }
 .for-web { display: none; }
 body.web .for-device { display: none; }
 body.web header .for-web { display: contents; }
-nav { height: 32px; align-items: center; gap: 6px; padding: 0 8px 0 12px; border-left: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+nav { height: 32px; align-items: center; gap: 6px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--rule); }
 body.web nav.for-web { display: flex; }
 nav > button { font-size: 12px; padding: 1px 8px; }
 nav > button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-soft); }
@@ -55,19 +67,18 @@ nav > button[aria-pressed="true"] { background: var(--accent-soft); color: var(-
 button.held { flex: 0 0 auto; font-size: 12px; padding: 2px 8px; white-space: nowrap; }
 button[hidden] { display: none; }
 
-/* Below the bar, while the panel has no picture of the phone (it is starting, or could not, or serve-sim stopped): the bar's view
-   then fills the column, and this says what is under way, with a spinner while it is. A bar of its own height alone has no room for
-   it, and says it in the status instead. */
+/* Below the bar, while the panel has no picture of the phone (it is starting, or could not, or serve-sim stopped), and on the
+   Browser tab: this says what is under way, with a spinner while it is. The bar's view takes the column's whole height for its grip
+   (0.7.1), so the main process says whether anything lies over this part (BarState's filled): under the phone's picture, the bar says
+   it in its own row instead. */
 main { display: none; }
 .spin { display: none; width: 28px; height: 28px; border-radius: 50%; border: 3px solid var(--rule); border-top-color: var(--accent); animation: spin 0.9s linear infinite; }
 body.loading .spin { display: block; }
 .note { margin: 0; max-width: 34ch; color: var(--ink2); font-size: 13px; line-height: 1.5; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; border-color: var(--accent-soft); border-top-color: var(--accent); } }
-@media (min-height: 80px) {
-  main { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; height: calc(100% - 36px); padding: 24px; text-align: center; background: var(--ground); border-left: 1px solid var(--rule); }
-  header:not(.busy) .status, header .status { display: none; }
-  header.busy .app { display: block; }
-  /* On the Browser tab the bar fills the column behind the page, below its two rows: this is what shows while there is no page. */
-  body.web main { height: calc(100% - 68px); }
-}
+body.filled main { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; height: calc(100% - 36px); padding: 24px; text-align: center; background: var(--ground); }
+body.filled header:not(.busy) .status, body.filled header .status { display: none; }
+body.filled header.busy .app { display: block; }
+/* On the Browser tab the bar fills the column behind the page, below its two rows: this is what shows while there is no page. */
+body.filled.web main { height: calc(100% - 68px); }

@@ -28,6 +28,13 @@ test("each size lays the page out at its own width in CSS pixels, drawn as large
   assert.deepEqual(browserFrame("tablet", { x: 5, y: 6, width: 0, height: 500 }), { x: 5, y: 6, width: 0, height: 0, zoom: 1 });
 });
 
+test("Fill lays the page out at the column's own size, at life size, however wide the column is dragged", () => {
+  for (const col of [column, { x: 320, y: 68, width: 320, height: 412 }, { x: 0, y: 68, width: 2000, height: 1400 }]) {
+    assert.deepEqual(browserFrame("fill", col), { ...col, zoom: 1 });
+  }
+  assert.deepEqual(browserFrame("fill", { x: 5, y: 6, width: 0, height: 500 }), { x: 5, y: 6, width: 0, height: 0, zoom: 1 });
+});
+
 test("the Browser tab's page may be a page of its workspace's own forwards and nothing else", () => {
   const ports = [5173, 8000];
   for (const ok of ["http://localhost:5173/", "http://localhost:5173/a/b?c=1#d", "http://127.0.0.1:8000/", "http://[::1]:5173/x"]) assert.equal(isForwardPage(ok, ports), true, ok);
