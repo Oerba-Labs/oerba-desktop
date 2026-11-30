@@ -106,7 +106,10 @@ const relay = new RelayManager((config.relayUpstream !== null && loopbackUpstrea
 function fit(view: WebContentsView): void {
   if (!win) return;
   const [width = 0, height = 0] = win.getContentSize();
-  view.setBounds({ x: 0, y: 0, width: width - (panel?.width(width) ?? 0), height });
+  const w = width - (panel?.width(width) ?? 0);
+  view.setBounds({ x: 0, y: 0, width: w, height });
+  // With the Browser tab expanded the panel has the whole window: the page is hidden, so that keys typed go nowhere unseen.
+  view.setVisible(w > 0);
 }
 
 function relayout(): void {
@@ -283,6 +286,9 @@ app.whenReady().then(() => {
   // or, for the self-test, in a scratch folder, so that a run never touches the person's.
   const scratch = __SELFTEST__ && config.selftest ? mkdtempSync(path.join(tmpdir(), "oerba-selftest-")) : null;
   if (__SELFTEST__ && scratch) app.on("will-quit", () => { rmSync(scratch, { recursive: true, force: true }); });
+  const splitMemory = new SplitMemory(path.join(scratch ?? app.getPath("userData"), "panel.json"));
+  // A width kept in the moment before quitting is written then; the self-test's folder is gone by then, and is not made again.
+  if (!scratch) app.on("will-quit", () => splitMemory.flush());
   panel = new SimPanel(policy, SAFE, {
     window: () => win, relayout, choose: () => { void presence?.chooseDevice(); }, changed: () => { presence?.redraw(); tellPage(); },
     refuse: () => (app.isPackaged && !app.isInApplicationsFolder() ? "Move Oerba to Applications, open it from there, and press Open in iOS Simulator again." : null),
@@ -290,7 +296,7 @@ app.whenReady().then(() => {
     ports: () => { void presence?.choosePort(); },
     deviceTab: () => { void presence?.deviceTab(); },
     forwards: (owner, name) => relay.list().filter((f) => wsKey(f.owner, f.name) === wsKey(owner, name)).map((f) => f.local),
-  }, new SplitMemory(path.join(scratch ?? app.getPath("userData"), "panel.json")));
+  }, splitMemory);
   const memory = new DeviceMemory(path.join(scratch ?? app.getPath("userData"), "devices.json"));
   const devPanel = {
     show: (udid: string, name: string, ctx: { owner: string; name: string; remote: number } | null) => { showWindow(); return panel ? panel.show(udid, name, ctx) : Promise.resolve(); },

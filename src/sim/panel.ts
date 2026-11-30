@@ -26,7 +26,7 @@ import { SIZE_NAMES, WEB_BAR_HEIGHT } from "./browse";
 import { appLabel } from "./decide";
 import { workspaceKey } from "./remember";
 import { BAR_HEIGHT, previewRequestAllowed, previewUrl } from "./serve";
-import { clampWidth, columnWidth, dragWidth, GRIP, grabOffset, isExpandKey, LONG_NUDGE, NUDGE, SplitMemory, type SplitState } from "./split";
+import { clampWidth, columnWidth, dragWidth, GRIP, grabOffset, isExpandKey, LONG_NUDGE, MIN_PAGE, MIN_PANEL, NUDGE, SplitMemory, type SplitState } from "./split";
 import { SimServer, type SimServing } from "./server";
 import { freshWebState, PanelBrowser, type WebState, type WebTarget } from "./webview";
 
@@ -218,8 +218,11 @@ export class SimPanel {
   belongTo(room: string | null): void {
     if (room === this.roomKey) return;
     const was = this.aside;
+    // Moved to another room, the panel shows another workspace's page: Oerba's page comes back first.
+    const wasExpanded = this.unexpand();
     this.roomKey = room;
     this.settle(was);
+    if (wasExpanded) this.restored();
     if (this.open) this.hooks.changed();
     this.browseMoved();
   }
@@ -228,8 +231,11 @@ export class SimPanel {
   at(room: string | null): void {
     if (room === this.page) return;
     const was = this.aside;
+    // Oerba's page went somewhere else (a sign-in among them, while the panel belongs to no room): it is shown again.
+    const wasExpanded = this.unexpand();
     this.page = room;
     this.settle(was);
+    if (wasExpanded) this.restored();
     // Belonging to no room, the Browser tab follows the page; coming back to its room, a tab that asked for nothing while aside asks now.
     if (this.roomKey === null || (was && !this.aside && this.tabNow === "browser" && !this.web.target)) this.browseMoved();
   }
@@ -245,9 +251,23 @@ export class SimPanel {
   private settle(was: boolean): void {
     if (this.aside === was) return;
     // Stepping aside gives Oerba's page back the window, Expand or not.
-    if (this.aside) { this.split = { ...this.split, expanded: false }; this.grabbed = null; }
+    if (this.aside) this.unexpand();
     this.layout();
     this.hooks.relayout();
+  }
+
+  /** Expand let go, without laying anything out; true if it was on. */
+  private unexpand(): boolean {
+    const was = this.split.expanded;
+    this.split = { ...this.split, expanded: false };
+    this.grabbed = null;
+    return was;
+  }
+
+  /** Oerba's page laid out again beside the panel after Expand was let go, and the bar told. */
+  private restored(): void {
+    this.hooks.relayout();
+    this.put({});
   }
 
   /** The width the panel takes from the window now: none while it is closed or stepped aside; its tab's own while it is open, the
@@ -265,6 +285,11 @@ export class SimPanel {
     this.grabbed = null;
     this.hooks.relayout();
     this.put({});
+    // Expanded, Oerba's page is hidden (src/main.ts, fit), so the keyboard goes to what is shown: the page, else the bar.
+    if (on) {
+      const wc = this.web.contents ?? this.bar?.webContents;
+      if (wc && !wc.isDestroyed()) wc.focus();
+    }
   }
 
   /** The grip double-clicked: the tab's column swaps between its own width and an even split. */
@@ -283,6 +308,8 @@ export class SimPanel {
     if (!win || !this.bar || this.aside || this.split.expanded || typeof x !== "number" || !Number.isFinite(x)) return;
     if (phase === "start") { this.grabbed = grabOffset(x); return; }
     const [width = 0] = win.getContentSize();
+    // A window too narrow for both is halved whatever is asked, so a drag there changes nothing, and nothing is kept.
+    if (width < MIN_PAGE + MIN_PANEL) { if (phase !== "move") this.grabbed = null; return; }
     let w: number;
     if (phase === "nudge") {
       if (Math.abs(x) !== NUDGE && Math.abs(x) !== LONG_NUDGE) return;

@@ -120,7 +120,7 @@ test("with the panel, the sequence does not open Device Hub, and says which devi
 
 test("the panel's bar offers its two tabs, the device and port buttons, the Browser tab's, the grip and Close: no Pop out, in its page, its script or its bridge (taken off in 0.5.2)", () => {
   const page = readFileSync("static/simbar.html", "utf8");
-  assert.deepEqual([...page.matchAll(/<button\b[^>]*\bid="([^"]+)"/g)].map((m) => m[1]), ["tab-device", "tab-browser", "device", "port", "held", "close", "size-phone", "size-tablet", "size-desktop", "size-fill", "reload", "devtools", "expand"]);
+  assert.deepEqual([...page.matchAll(/<button\b[^>]*\bid="([^"]+)"/g)].map((m) => m[1]), ["tab-device", "tab-browser", "device", "port", "held", "expand", "close", "size-phone", "size-tablet", "size-desktop", "size-fill", "reload", "devtools"]);
   assert.match(page, /<div id="grip" class="grip" role="separator" aria-orientation="vertical"/);
   // The bridge carries the bar's fixed words and no device or port: the pickers are made in the main process, from simctl's own list
   // and from what the workspace listens on.

@@ -65,6 +65,15 @@ nav > button[aria-pressed="true"] { background: var(--accent-soft); color: var(-
 .spacer { flex: 1; }
 .wstatus { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 button.held { flex: 0 0 auto; font-size: 12px; padding: 2px 8px; white-space: nowrap; }
+/* Expand sits by Close, the two of them the panel's own place in the window. */
+button.expand { flex: 0 0 auto; font-size: 12px; padding: 2px 8px; white-space: nowrap; }
+button.expand[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-soft); }
+/* Narrow (the panel at its narrowest is 400), the rows draw closer, so that neither is clipped. */
+@media (max-width: 420px) {
+  header { gap: 6px; padding: 0 6px 0 8px; }
+  nav { gap: 4px; padding: 0 6px 0 8px; }
+  .sizes button, nav > button, button.expand, button.held { padding-left: 6px; padding-right: 6px; }
+}
 button[hidden] { display: none; }
 
 /* Below the bar, while the panel has no picture of the phone (it is starting, or could not, or serve-sim stopped), and on the

@@ -28,7 +28,9 @@ export const SIZES: Readonly<Record<Size, { width: number | null; height: number
 /** Chromium's smallest zoom factor: a page drawn smaller than a quarter of its size is not drawn so. */
 export const MIN_ZOOM = 0.25;
 
-/** The bar's height in the Browser tab: its two rows, the tabs and the port, then the sizes, Reload and DevTools. */
+/** The bar's height in the Browser tab: its two rows, the tabs, the port, Expand and Close, then the four sizes, Reload and DevTools.
+    Neither row wraps, and the self-test shows both fit at the panel's narrowest (MIN_PANEL, src/sim/split.ts), so the page's view,
+    below them, never covers either. */
 export const WEB_BAR_HEIGHT = 68;
 
 export interface Rect { x: number; y: number; width: number; height: number }

@@ -13,15 +13,15 @@ export type SplitTab = "device" | "browser";
 
 /** Oerba's page keeps this much of the window beside the panel, room for OpenCode's chat in a workspace's room. */
 export const MIN_PAGE = 400;
-/** The panel is never narrower than this, once it is dragged: its bar's controls need it. */
-export const MIN_PANEL = 320;
+/** The panel is never narrower than this, once it is dragged: its bar's two rows need it, and the self-test shows they fit. */
+export const MIN_PANEL = 400;
 /** The phone's width as it was before 0.7.1, the Device tab's own until it is dragged. */
 export const DEVICE_WIDTH = 440;
 /** The grip, the panel's left edge, which the bar draws and the person drags. */
 export const GRIP = 6;
 
 /** A width the person asked for, held to the window: Oerba's page keeps MIN_PAGE and the panel MIN_PANEL. A window too narrow for
-    both is halved, as the panel always was. */
+    both (under 800) is halved, as the panel always was, and a drag there changes nothing. */
 export function clampWidth(windowWidth: number, wanted: number): number {
   const w = Math.max(0, Math.floor(windowWidth));
   if (w < MIN_PAGE + MIN_PANEL) return Math.floor(w / 2);
@@ -63,8 +63,9 @@ export function dragWidth(windowWidth: number, pointerX: number, grabbedAt: numb
 
 /** Expand's key, ⇧⌘↩, pressed in the bar or in the Browser tab's page. It is read from the view's input before the page sees it, which
     only the person's own presses reach: a key the page makes up in its script is an event in the page alone. */
-export function isExpandKey(input: { type: string; key: string; meta: boolean; shift: boolean; control: boolean; alt: boolean }): boolean {
-  return input.type === "keyDown" && input.key === "Enter" && input.meta && input.shift && !input.control && !input.alt;
+export function isExpandKey(input: { type: string; key: string; meta: boolean; shift: boolean; control: boolean; alt: boolean; isAutoRepeat?: boolean }): boolean {
+  // Held down, the key repeats: only its first press counts, or Expand would flip at the key's repeat rate.
+  return input.type === "keyDown" && input.key === "Enter" && input.meta && input.shift && !input.control && !input.alt && input.isAutoRepeat !== true;
 }
 
 /** How far an arrow key moves the grip: a step, or a long step with Shift. */
@@ -91,9 +92,14 @@ export function parseSplit(text: string): Partial<Record<SplitTab, number>> {
 
 export const serialiseSplit = (kept: Partial<Record<SplitTab, number>>): string => `${JSON.stringify({ kept }, null, 2)}\n`;
 
-/** Each tab's dragged width, kept in a file of the app's own (`panel.json` in its data folder), read once, written when a drag ends. */
+/** A width kept is written this long after the last change, so that a held arrow key writes the file once. */
+export const WRITE_AFTER_MS = 400;
+
+/** Each tab's dragged width, kept in a file of the app's own (`panel.json` in its data folder): read once, written a moment after a
+    drag ends or an arrow key's step, and at once when the app quits (flush). */
 export class SplitMemory {
   readonly kept: Partial<Record<SplitTab, number>>;
+  private timer: NodeJS.Timeout | null = null;
   constructor(private readonly file: string | null) {
     let text = "";
     if (file) { try { text = readFileSync(file, "utf8"); } catch { /* none yet */ } }
@@ -103,6 +109,16 @@ export class SplitMemory {
   keep(tab: SplitTab, width: number): void {
     this.kept[tab] = Math.round(width);
     if (!this.file) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.flush(), WRITE_AFTER_MS);
+    this.timer.unref?.();
+  }
+
+  /** Writes what is kept now, if a write is waiting. */
+  flush(): void {
+    if (!this.timer || !this.file) return;
+    clearTimeout(this.timer);
+    this.timer = null;
     try {
       mkdirSync(path.dirname(this.file), { recursive: true });
       const tmp = `${this.file}.new`;

@@ -18,7 +18,7 @@ import type { Item } from "./present/notify";
 import { desktop, external, refusals, setRole } from "./shell/hardening";
 import { simulator, type Runner } from "./sim/run";
 import type { SimPanel } from "./sim/panel";
-import { clampWidth, DEVICE_WIDTH, evenWidth, GRIP } from "./sim/split";
+import { clampWidth, DEVICE_WIDTH, evenWidth, GRIP, MIN_PANEL } from "./sim/split";
 import { WEB_BAR_HEIGHT } from "./sim/browse";
 
 export interface Hooks {
@@ -290,7 +290,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         await presence.openInSimulator("alice", "demo", 8081);
         check("the next press for that workspace uses the device it was last opened on", calls.slice(c2).some((c) => opened(c, SIM2)), calls.slice(c2).join(" | "));
         const buttons = String(await bar.executeJavaScript("(document.getElementById('popout') === null) + ':' + [...document.querySelectorAll('button')].map((b) => b.id).join()"));
-        check("the bar's buttons are its two tabs, the device, the Browser tab's, and Close, and no Pop out", buttons === "true:tab-device,tab-browser,device,port,held,close,size-phone,size-tablet,size-desktop,size-fill,reload,devtools,expand", buttons);
+        check("the bar's buttons are its two tabs, the device, the Browser tab's, and Close, and no Pop out", buttons === "true:tab-device,tab-browser,device,port,held,expand,close,size-phone,size-tablet,size-desktop,size-fill,reload,devtools", buttons);
         check("no preview was made, and none may be loaded", h.policy.simOrigin === null && !webContents.getAllWebContents().some((w) => w.getURL().startsWith("http://127.0.0.1:3200")));
         check("the bar has a bridge, and Oerba's page still has none", await bar.executeJavaScript("typeof window.oerbaSimbar === 'object'") === true && await oerba.webContents.executeJavaScript("typeof window.oerbaSimbar") === "undefined");
         await bar.executeJavaScript("document.getElementById('close').click(); 1");
@@ -498,8 +498,18 @@ export async function runSelftest(h: Hooks): Promise<void> {
             await until("the grip dragged", () => panel.width(W) === target && ow() === W - target);
             await until("the page following the column", async () => (await sized()) === String(target - GRIP));
             const file = path.join(h.getScratch() ?? "", "panel.json");
-            const kept = await until("the width kept", () => { try { return JSON.parse(readFileSync(file, "utf8")) as { kept: Record<string, number> }; } catch { return null; } });
+            const keptNow = (): { kept: Record<string, number> } | null => { try { return JSON.parse(readFileSync(file, "utf8")) as { kept: Record<string, number> }; } catch { return null; } };
+            const kept = await until("the width kept", () => (keptNow()?.kept.browser === target ? keptNow() : null));
             check("dragged, the panel's edge follows the pointer, Oerba's page and the Filled page with it, and the Browser tab keeps its width in the app's own file", kept.kept.browser === target && kept.kept.device === undefined, `${panel.width(W)} ${ow()} ${await sized()} ${JSON.stringify(kept)}`);
+            // At its narrowest, neither of the bar's rows is clipped, and they are the height the page's view is placed below.
+            const dragTo = (x: number): Promise<unknown> => barW.executeJavaScript(`(() => { const g = document.getElementById('grip'); const at = (t, x) => g.dispatchEvent(new PointerEvent(t, { bubbles: true, button: 0, pointerId: 1, isPrimary: true, clientX: 3, screenX: x })); at('pointerdown', 0); at('pointermove', ${x}); at('pointerup', ${x}); return 1; })()`);
+            await dragTo(cx + W);
+            await until("the panel at its narrowest", () => panel.width(W) === MIN_PANEL);
+            await sleep(200);
+            const rows = String(await barW.executeJavaScript("(() => { const n = document.querySelector('nav'), h = document.querySelector('header'); return [innerWidth, n.scrollWidth <= n.clientWidth, h.scrollWidth <= h.clientWidth, h.offsetHeight + n.offsetHeight].join(); })()"));
+            check("at the panel's narrowest, neither of the bar's rows is clipped, and the two are the height the page is placed below", rows === `${MIN_PANEL},true,true,${WEB_BAR_HEIGHT}`, rows);
+            await dragTo(sx);
+            await until("the panel at its kept width again", () => panel.width(W) === target);
             panel.setTab("device", true);
             const deviceWidth = panel.width(W);
             const deviceOerba = ow();
@@ -514,7 +524,8 @@ export async function runSelftest(h: Hooks): Promise<void> {
             await until("a step wider", () => panel.width(W) === target + 16);
             await barW.executeJavaScript("document.getElementById('grip').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); 1");
             await until("a step back", () => panel.width(W) === target);
-            check("the arrow keys step the grip, the width kept", (JSON.parse(readFileSync(file, "utf8")) as { kept: Record<string, number> }).kept.browser === target);
+            await sleep(600);
+            check("the arrow keys step the grip, the width kept", keptNow()?.kept.browser === target, JSON.stringify(keptNow()));
             // The page has no bridge to the grip, and a message as if from it is not the bar's; nor is a key the page makes up.
             const fake = { sender: page, senderFrame: page.mainFrame } as unknown as Electron.IpcMainEvent;
             ipcMain.emit("simbar:resize", fake, "start", 3);
@@ -527,10 +538,10 @@ export async function runSelftest(h: Hooks): Promise<void> {
             await until("the page across the window", async () => (await sized()) === String(W));
             const eb = (panel.web as unknown as { view: WebContentsView }).view.getBounds();
             const eWords = String(await barW.executeJavaScript("document.getElementById('expand').textContent + '|' + document.getElementById('expand').getAttribute('aria-pressed') + '|' + innerWidth"));
-            check("Expand gives the page the whole window below the bar, with no grip, and the button says Restore", eb.x === 0 && eb.width === W && eb.y === WEB_BAR_HEIGHT && !(await gripShown()) && eWords === `Restore|true|${W}`, `${JSON.stringify(eb)} ${eWords}`);
+            check("Expand gives the page the whole window below the bar, with no grip, Oerba's page hidden, and the button says Restore", eb.x === 0 && eb.width === W && eb.y === WEB_BAR_HEIGHT && !(await gripShown()) && !oerba.getVisible() && eWords === `Restore|true|${W}`, `${JSON.stringify(eb)} ${eWords} ${oerba.getVisible()}`);
             page.focus();
             page.sendInputEvent({ type: "keyDown", keyCode: "Enter", modifiers: ["shift", "meta"] });
-            await until("restored by the key in the page", () => !panel.expanded && panel.width(W) === target && ow() === W - target);
+            await until("restored by the key in the page", () => !panel.expanded && panel.width(W) === target && ow() === W - target && oerba.getVisible());
             page.sendInputEvent({ type: "keyDown", keyCode: "Enter", modifiers: ["shift", "meta"] });
             await until("expanded by the key in the page", () => panel.expanded && ow() === 0);
             barW.focus();
