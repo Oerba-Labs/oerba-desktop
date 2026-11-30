@@ -5,7 +5,7 @@ import dgram from "node:dgram";
 import http from "node:http";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { app, autoUpdater as squirrel, BrowserWindow, ipcMain, session, webContents, WebContentsView, type WebPreferences } from "electron";
+import { app, autoUpdater as squirrel, BrowserWindow, ipcMain, nativeTheme, session, webContents, WebContentsView, type WebPreferences } from "electron";
 import type { Config } from "./config";
 import type { NavPolicy } from "./policy/navigation";
 import type { Presence } from "./present/presence";
@@ -553,6 +553,37 @@ export async function runSelftest(h: Hooks): Promise<void> {
             check("the person's ⇧⌘↩ in the page expands it and brings Oerba back; Esc in the bar brings it back; Esc in the page is the page's", !panel.expanded && panel.width(W) === target);
             await barW.executeJavaScript("document.getElementById('size-phone').click(); 1");
             await until("a phone's size once more", async () => (await sized()) === "390");
+          }
+          // 0.7.2: the app wears Oerba's look. A palette chosen in Oerba's page is worn by the bar and the window's ground, and the app
+          // is light or dark as Oerba is, so the Browser tab's page is asked for that scheme; a palette that is not #RRGGBB throughout
+          // leaves the bar its own colours; what Oerba's page does in its own world does not change what is read; System follows the Mac.
+          {
+            const ow = oerba.webContents;
+            const duskCss = "--ground: #13101D; --surface: #1A1627; --sunk: #221D33; --rule: #2F2943; --ink: #F3F1F9; --ink2: #D0CBE0; --muted: #A8A1C1; --accent: #B99DF2; --onacc: #13101D; --accent-soft: #2B2246; --done: #6FD29B; --done-soft: #12271D; --warn: #EBB35E; --warn-soft: #2A2112;";
+            const lightCss = "--ground: #F6F7F9; --surface: #FFFFFF; --sunk: #EEF0F3; --rule: #E3E6EB; --ink: #12141A; --ink2: #3A4150; --muted: #596071; --accent: #3451D1; --onacc: #FFFFFF; --accent-soft: #E9EDFC; --done: #17703F; --done-soft: #E6F4EC; --warn: #8A5200; --warn-soft: #FCF0DA;";
+            await ow.executeJavaScript(`(() => { const s = document.createElement("style"); s.id = "look-test"; s.textContent = ':root[data-theme="dusk"] { ${duskCss} } :root[data-theme="light"] { ${lightCss} } :root[data-theme="matrix"] { ${duskCss.replace("#13101D;", "red;")} }'; document.head.appendChild(s); return 1; })()`);
+            const barLook = async (): Promise<string> => String(await barW.executeJavaScript("[getComputedStyle(document.documentElement).getPropertyValue('--ground').trim(), getComputedStyle(document.body).backgroundColor, document.documentElement.style.getPropertyValue('--ground')].join('|')"));
+            const theme = (t: string | null): Promise<unknown> => ow.executeJavaScript(t === null ? "document.documentElement.removeAttribute('data-theme'); 1" : `document.documentElement.setAttribute('data-theme', ${JSON.stringify(t)}); 1`);
+            const asksDark = async (): Promise<boolean> => (await page.executeJavaScript("matchMedia('(prefers-color-scheme: dark)').matches")) === true;
+            await theme("dusk");
+            await until("dusk worn", async () => nativeTheme.themeSource === "dark" && (await barLook()).startsWith("#13101D|"));
+            const dl = await barLook();
+            check("chosen in Oerba, dusk is worn: the bar in its colours, the window's ground its own, the app dark, the Browser tab's page asked for dark", dl === "#13101D|rgb(26, 22, 39)|#13101D" && win.getBackgroundColor().toUpperCase() === "#13101D" && await asksDark(), `${dl} ${win.getBackgroundColor()} ${nativeTheme.themeSource}`);
+            // The page's own world cannot change what the app reads in its own.
+            await ow.executeJavaScript("window.__keep = [window.getComputedStyle, Element.prototype.getAttribute]; window.getComputedStyle = () => ({ getPropertyValue: () => '#000000' }); Element.prototype.getAttribute = () => 'matrix'; 1");
+            await theme("light");
+            await until("light worn", async () => nativeTheme.themeSource === "light" && (await barLook()).startsWith("#F6F7F9|"));
+            check("changed to Light in Oerba, with no reload, the app is light and the bar Light's, whatever the page's own scripts say", !(await asksDark()) && win.getBackgroundColor().toUpperCase() === "#F6F7F9", `${await barLook()} ${win.getBackgroundColor()}`);
+            await ow.executeJavaScript("window.getComputedStyle = window.__keep[0]; Element.prototype.getAttribute = window.__keep[1]; delete window.__keep; 1");
+            await theme("matrix");
+            await until("matrix's scheme", () => nativeTheme.themeSource === "dark");
+            await sleep(300);
+            const ml = await barLook();
+            check("a palette with a colour that is not #RRGGBB is not worn: the bar keeps its own colours, in the dark Oerba asks for", ml === "#0C0E12|rgb(20, 23, 28)|" && win.getBackgroundColor().toUpperCase() === "#0C0E12", `${ml} ${win.getBackgroundColor()}`);
+            await theme(null);
+            await until("System again", () => nativeTheme.themeSource === "system");
+            await ow.executeJavaScript("document.getElementById('look-test')?.remove(); 1");
+            check("under System the app follows the Mac again, the bar in its own colours", (await barLook()).endsWith("|"), await barLook());
           }
           // A stranger: no bridge, its workspace's own session in memory, nothing of it in Oerba's or another workspace's.
           check("the page has no bridge and no Node", await page.executeJavaScript("[typeof window.oerbaSimbar, typeof window.oerbaSetup, typeof require, typeof process].join()") === "undefined,undefined,undefined,undefined");

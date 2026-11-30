@@ -9,7 +9,7 @@
 type Tab = "device" | "browser";
 type Size = "phone" | "tablet" | "desktop" | "fill";
 interface WebState { label: string; size: Size; status: string; loading: boolean; shown: boolean; devtools: boolean; refused: number; held: string }
-interface BarState { device: string; app: string; status: string; loading: boolean; tab: Tab; web: Partial<WebState>; filled: boolean; expanded: boolean }
+interface BarState { device: string; app: string; status: string; loading: boolean; tab: Tab; web: Partial<WebState>; filled: boolean; expanded: boolean; look: unknown }
 type Action = "devices" | "close" | "tab-device" | "tab-browser" | "ports" | "reload" | "devtools" | "size-phone" | "size-tablet" | "size-desktop" | "size-fill" | "open-link" | "split" | "expand";
 type Phase = "start" | "move" | "end" | "nudge";
 interface Bridge {
@@ -22,12 +22,27 @@ interface Bridge {
 const bridge = (window as unknown as { oerbaSimbar?: Bridge }).oerbaSimbar;
 const el = (id: string): HTMLElement => document.getElementById(id)!;
 const SIZES: readonly Size[] = ["phone", "tablet", "desktop", "fill"];
+// Oerba's palette (0.7.2, src/present/look.ts): the colours the bar wears, by the names its stylesheet uses. Every one #RRGGBB, or the
+// bar keeps its own.
+const LOOK: readonly string[] = ["ground", "surface", "sunk", "rule", "ink", "ink2", "muted", "accent", "onacc", "accent-soft", "done", "done-soft", "warn", "warn-soft"];
+const HEX = /^#[0-9A-Fa-f]{6}$/;
+
+function wear(raw: unknown): void {
+  const p = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : null;
+  const ok = p !== null && LOOK.every((n) => typeof p[n] === "string" && HEX.test(p[n] as string));
+  const root = document.documentElement.style;
+  for (const n of LOOK) {
+    if (ok) root.setProperty(`--${n}`, p[n] as string);
+    else root.removeProperty(`--${n}`);
+  }
+}
 
 function draw(raw: unknown): void {
   if (typeof raw !== "object" || raw === null) return;
   const s = raw as Partial<BarState>;
   const web = (typeof s.web === "object" && s.web !== null ? s.web : {}) as Partial<WebState>;
   const tab: Tab = s.tab === "browser" ? "browser" : "device";
+  wear(s.look);
   document.body.classList.toggle("web", tab === "browser");
   document.body.classList.toggle("filled", s.filled !== false);
   const expanded = tab === "browser" && s.expanded === true;

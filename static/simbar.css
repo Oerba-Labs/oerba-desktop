@@ -1,4 +1,5 @@
-/* The dev panel's bar. The values are Oerba's Quiet Slate tokens, copied from Oerba's own stylesheet, light and dark. Geist is not bundled here; the system face stands in until the app ships fonts. */
+/* The dev panel's bar. The values are Oerba's Quiet Slate tokens, copied from Oerba's own stylesheet, light and dark; since 0.7.2 the
+   bar wears the palette chosen in Oerba over them, set on :root by its script from what the main process read (src/present/look.ts). Geist is not bundled here; the system face stands in until the app ships fonts. */
 :root {
   --ground: #F6F7F9;  --surface: #FFFFFF;  --sunk: #EEF0F3;  --rule: #E3E6EB;
   --ink: #12141A;  --ink2: #3A4150;  --muted: #596071;

@@ -29,6 +29,7 @@ import { BAR_HEIGHT, previewRequestAllowed, previewUrl } from "./serve";
 import { clampWidth, columnWidth, dragWidth, GRIP, grabOffset, isExpandKey, LONG_NUDGE, MIN_PAGE, MIN_PANEL, NUDGE, SplitMemory, type SplitState } from "./split";
 import { SimServer, type SimServing } from "./server";
 import { freshWebState, PanelBrowser, type WebState, type WebTarget } from "./webview";
+import type { Palette } from "../present/look";
 
 /** The preview's session: named, so that every preview shares one, and without "persist:", so it is kept in memory alone. */
 export const SIM_PARTITION = "oerba-iphone-panel";
@@ -67,6 +68,8 @@ export interface BarState {
   filled: boolean;
   /** Whether the Browser tab has the whole window. */
   expanded: boolean;
+  /** Oerba's palette, which the bar wears (src/present/look.ts), or none: its own colours, following the app's scheme. */
+  look: Palette | null;
 }
 
 /** What the bar says while the panel shows a device and no app (it was opened on its own, from the menus' Dev Panel). */
@@ -77,7 +80,7 @@ export class SimPanel {
   private preview: WebContentsView | null = null;
   private udid: string | null = null;
   private ctx: PanelContext | null = null;
-  private state: BarState = { device: "iPhone", app: "", status: "", loading: false, tab: "device", web: freshWebState(), filled: true, expanded: false };
+  private state: BarState = { device: "iPhone", app: "", status: "", loading: false, tab: "device", web: freshWebState(), filled: true, expanded: false, look: null };
   /** How the window is shared with Oerba's page (src/sim/split.ts): each tab's dragged width, its even split, and Expand. */
   private split: SplitState;
   /** Where in the grip a drag was taken, while one is under way. */
@@ -276,6 +279,9 @@ export class SimPanel {
 
   /** Whether the Browser tab has the whole window. */
   get expanded(): boolean { return this.split.expanded; }
+
+  /** The bar wears Oerba's palette, or its own colours; kept while the panel is closed, for its next opening. */
+  wear(palette: Palette | null): void { this.put({ look: palette }); }
 
   /** The Browser tab expanded to the whole window, its bar with it, or back beside Oerba's page. Only on the Browser tab, in its room. */
   expand(on: boolean): void {

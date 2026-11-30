@@ -1,7 +1,7 @@
 /* Oerba Desktop's main process: one window that opens on the bundled setup screen and, once Oerba answers, shows
    Oerba's live pages. It deploys nothing, holds no secret and changes nothing on the computer. */
 
-import { app, autoUpdater as squirrel, BrowserWindow, dialog, ipcMain, net, powerMonitor, shell, WebContentsView, type WebPreferences } from "electron";
+import { app, autoUpdater as squirrel, BrowserWindow, dialog, ipcMain, nativeTheme, net, powerMonitor, shell, WebContentsView, type WebPreferences } from "electron";
 import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +16,7 @@ import { checkingSetup, computeSetup, type SetupState } from "./setup/state";
 import { isOerbaPage } from "./policy/navigation";
 import { roomOf, safeRoute } from "./present/routes";
 import { OPEN_PALETTE_JS } from "./present/palette";
+import { LOOK_NEXT_JS, LOOK_NOW_JS, LOOK_WORLD, OWN_GROUND, OWN_LOOK, parseLook, sameLook, type Look } from "./present/look";
 import { consent, Presence } from "./present/presence";
 import { realEngine, Updater, type Engine } from "./update/updater";
 import type { Idle } from "./update/decide";
@@ -119,7 +120,7 @@ function relayout(): void {
 }
 
 function createWindow(): BrowserWindow {
-  const w = new BrowserWindow({ width: 1200, height: 800, minWidth: 640, minHeight: 480, show: !config.selftest, title: "Oerba", backgroundColor: "#F6F7F9", webPreferences: { ...SAFE } });
+  const w = new BrowserWindow({ width: 1200, height: 800, minWidth: 640, minHeight: 480, show: !config.selftest, title: "Oerba", backgroundColor: ground(), webPreferences: { ...SAFE } });
   w.on("resize", relayout);
   // Closing the window hides it: the app keeps running in the menu bar until Quit or ⌘Q.
   // It also closes the dev panel, which stops serve-sim: nothing of it stays armed in the simulator behind a hidden window.
@@ -167,7 +168,7 @@ function showOerba(): void {
   setRole(wc, "oerba");
   // The app names itself to Oerba's page, which then draws its Dev Panel button (src/policy/desktoplink.ts).
   wc.setUserAgent(`${wc.getUserAgent()} ${desktopToken(app.getVersion())}`);
-  wc.on("did-finish-load", tellPage);
+  wc.on("did-finish-load", () => { tellPage(); void followLook(wc); });
   // Where Oerba's page is, for the dev panel, which belongs to a room and steps aside elsewhere (0.6.4): a room's address is read
   // only from a page of Oerba's own; any other page is no room.
   const moved = (url: string): void => { panel?.at(isOerbaPage(url, policy) ? roomOf(url) : null); };
@@ -179,6 +180,37 @@ function showOerba(): void {
   wc.on("did-fail-load", (_e, _code, _desc, _url, isMainFrame) => { if (isMainFrame) showSetup(); });
   void wc.loadURL(`${config.oerbaOrigin}/`);
   presence?.setIn();
+}
+
+// Oerba's look (0.7.2, src/present/look.ts): what the app wears now, and each following of it, so that only the latest page's counts.
+let look: Look = OWN_LOOK;
+let lookRun = 0;
+
+/** The window's ground: the palette's, else Quiet Slate's for the scheme the app wears now. */
+const ground = (): string => look.palette?.ground ?? (nativeTheme.shouldUseDarkColors ? OWN_GROUND.dark : OWN_GROUND.light);
+
+/** Wears a look: every view asked for its scheme, the window's ground and the dev panel's bar in its palette. */
+function wear(next: Look): void {
+  look = next;
+  if (nativeTheme.themeSource !== next.scheme) nativeTheme.themeSource = next.scheme;
+  if (win && !win.isDestroyed()) win.setBackgroundColor(ground());
+  panel?.wear(next.palette);
+}
+
+/** Follows Oerba's look while this page of Oerba's is shown: read once, then again each time its theme changes. A later load of the
+    page starts another following, and this one stops. */
+async function followLook(wc: Electron.WebContents): Promise<void> {
+  const run = ++lookRun;
+  let js = LOOK_NOW_JS;
+  for (;;) {
+    if (run !== lookRun || wc.isDestroyed() || !isOerbaPage(wc.mainFrame.url, policy)) return;
+    let raw: unknown;
+    try { raw = await wc.executeJavaScriptInIsolatedWorld(LOOK_WORLD, [{ code: js }]); } catch { return; }
+    if (run !== lookRun) return;
+    const next = parseLook(raw);
+    if (!sameLook(next, look)) wear(next);
+    js = LOOK_NEXT_JS;
+  }
 }
 
 /** Tells Oerba's page whether the dev panel is open, so that its Dev Panel button shows it, and the key its asks must carry: run
@@ -289,6 +321,8 @@ app.whenReady().then(() => {
   const splitMemory = new SplitMemory(path.join(scratch ?? app.getPath("userData"), "panel.json"));
   // A width kept in the moment before quitting is written then; the self-test's folder is gone by then, and is not made again.
   if (!scratch) app.on("will-quit", () => splitMemory.flush());
+  // Under System and no palette of Oerba's, the window's ground follows the Mac's appearance as it changes.
+  nativeTheme.on("updated", () => { if (win && !win.isDestroyed()) win.setBackgroundColor(ground()); });
   panel = new SimPanel(policy, SAFE, {
     window: () => win, relayout, choose: () => { void presence?.chooseDevice(); }, changed: () => { presence?.redraw(); tellPage(); },
     refuse: () => (app.isPackaged && !app.isInApplicationsFolder() ? "Move Oerba to Applications, open it from there, and press Open in iOS Simulator again." : null),
