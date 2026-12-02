@@ -4,7 +4,7 @@
 import { app, autoUpdater as squirrel, BrowserWindow, dialog, ipcMain, nativeTheme, net, powerMonitor, shell, WebContentsView, type WebPreferences } from "electron";
 import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { SETUP_URL, SIMBAR_URL, UPDATE_URL } from "./policy/bundled";
 import { declareBundledScheme, serveBundled } from "./shell/protocol";
@@ -33,6 +33,11 @@ import type { WebTarget } from "./sim/webview";
 import { DeviceMemory } from "./sim/remember";
 import { SplitMemory } from "./sim/split";
 import { onDemandPorts, wsKey } from "./present/ports";
+import { DevSetup, type SetupView } from "./devsetup/controller";
+import { probeAll as probeDevices } from "./devsetup/probe";
+import { mac } from "./devsetup/mac";
+import { simulator } from "./sim/run";
+import { installIos, readSdk, type FetchBytes, type FetchManifest } from "./sim/expogo-get";
 
 // Before anything loads: a packaged app opened with a command-line switch (a debugger port, no sandbox, no web security)
 // is being asked to run loosened, and does not start. An unpackaged run is the developer's own and is unaffected.
@@ -70,6 +75,7 @@ let current: SetupState | null = checkingSetup();
 let timer: NodeJS.Timeout | null = null;
 let polling = false;
 let panel: SimPanel | null = null;
+let devSetup: DevSetup | null = null;
 
 // What the probes touch: a file's existence, one fixed program with fixed words and no shell, and a GET.
 const run: RunStatus = (file, args) => new Promise((resolve) => {
@@ -346,6 +352,26 @@ app.whenReady().then(() => {
   if (!scratch) app.on("will-quit", () => splitMemory.flush());
   // Under System and no palette of Oerba's, the window's ground follows the Mac's appearance as it changes.
   nativeTheme.on("updated", () => { if (win && !win.isDestroyed()) win.setBackgroundColor(ground()); });
+  // Expo Go put into a simulator (0.9.0): the project's SDK read from its Metro through the app's own forward, and the carried build
+  // fetched into the app's own folder, checked, and installed (src/sim/expogo.ts). The self-test replaces it with one that fetches nothing.
+  const fetchBytes: FetchBytes = (url, init) => fetch(url, init) as unknown as ReturnType<FetchBytes>;
+  const fetchManifest: FetchManifest = (url, init) => fetch(url, init) as unknown as ReturnType<FetchManifest>;
+  simulator.expo = {
+    sdk: (port) => readSdk(port, fetchManifest),
+    home: homedir(),
+    install: (udid, build, progress) => installIos(udid, build, { dir: path.join(app.getPath("userData"), "expo-go"), fetchFn: fetchBytes, run: simulator.run }, progress),
+  };
+  // Set up a device (0.9.0): its checks, which only read, every few seconds while it is in sight; what it copies and opens.
+  devSetup = new DevSetup({
+    probe: () => probeDevices({ run: simulator.run, disk: mac.disk, home: homedir(), env: process.env }),
+    show: (bar) => panel?.showSetup(bar),
+    hide: () => panel?.hideSetup(),
+    shown: () => panel?.setupInSight ?? false,
+    copy: (text) => mac.copy(text),
+    open: (target) => mac.open(target),
+    startDevice: () => { void presence?.deviceTab(); },
+    hasDevice: () => (panel?.device ?? null) !== null,
+  });
   panel = new SimPanel(policy, SAFE, {
     window: () => win, relayout, choose: () => { void presence?.chooseDevice(); }, changed: () => { presence?.redraw(); tellPage(); },
     refuse: () => (app.isPackaged && !app.isInApplicationsFolder() ? "Move Oerba to Applications, open it from there, and press Open in iOS Simulator again." : null),
@@ -353,6 +379,9 @@ app.whenReady().then(() => {
     ports: () => { void presence?.choosePort(); },
     deviceTab: () => { void presence?.deviceTab(); },
     forwards: (owner, name) => relay.list().filter((f) => wsKey(f.owner, f.name) === wsKey(owner, name)).map((f) => f.local),
+    setup: (action) => devSetup?.act(action),
+    setupSeen: () => devSetup?.resume(),
+    setupGone: () => devSetup?.forget(),
   }, splitMemory);
   const memory = new DeviceMemory(path.join(scratch ?? app.getPath("userData"), "devices.json"));
   const devPanel = {
@@ -375,6 +404,7 @@ app.whenReady().then(() => {
     webTarget: () => panel?.web.target ?? null,
     showWeb: (t: WebTarget) => panel?.showWeb(t),
     sayWeb: (status: string, loading?: boolean, label?: string) => panel?.sayWeb(status, loading, label),
+    setup: (view?: SetupView) => { showWindow(); devSetup?.open(view); },
   };
   presence = new Presence({ oerbaOrigin: config.oerbaOrigin, fetchFn: presentFetch, intervalMs: config.presentMs, windowShown: () => !!win && win.isVisible() && !win.isMinimized(), show: showWindow, openRoute, palette: openPalette, openUpdate: () => updateWindow?.show(), restartForUpdate, onIn: () => updater.start(), quit: () => app.quit(), relay, openLocal: (u) => external.open(u), panel: devPanel, memory, ports: config.selftest ? null : onDemandPorts(presentFetch) });
   presence.start();
@@ -386,7 +416,7 @@ app.whenReady().then(() => {
   showSetup();
   if (__SELFTEST__ && config.selftest) {
     // Loaded only for an unpackaged app given --selftest (config.ts): the self-test is not in the packaged code path.
-    void import("./selftest").then((m) => m.runSelftest({ config, policy, getWin: () => win, getSetup: () => setupView, getOerba: () => oerbaView, getPresence: () => presence, getUpdater: () => updater, getRelay: () => relay, openPalette, getUpdateWindow: () => updateWindow, setEngine: (e) => { testEngine = e; }, setIdle: (i) => { testIdle = i; }, SAFE, fit, getPanel: () => panel, getScratch: () => scratch, dropScratch: () => { if (scratch) rmSync(scratch, { recursive: true, force: true }); } }));
+    void import("./selftest").then((m) => m.runSelftest({ config, policy, getWin: () => win, getSetup: () => setupView, getOerba: () => oerbaView, getPresence: () => presence, getUpdater: () => updater, getRelay: () => relay, openPalette, getUpdateWindow: () => updateWindow, setEngine: (e) => { testEngine = e; }, setIdle: (i) => { testIdle = i; }, SAFE, fit, getPanel: () => panel, getDevSetup: () => devSetup, getScratch: () => scratch, dropScratch: () => { if (scratch) rmSync(scratch, { recursive: true, force: true }); } }));
   }
   app.on("activate", () => { if (!win) { win = createWindow(); showSetup(); } else showWindow(); });
 });

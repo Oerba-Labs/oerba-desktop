@@ -18,6 +18,7 @@ import { listDevices, OnePress, openInSimulator, quitExpoGo, readyDevice, simula
 import { upstreamName } from "../relay/rules";
 import { workspaceKey, type DeviceMemory } from "../sim/remember";
 import type { PanelContext, Tab } from "../sim/panel";
+import type { SetupView } from "../devsetup/controller";
 import { defaultWebPort, webLabel, webPorts } from "../sim/browse";
 import { CHOOSE_PORT, type WebTarget } from "../sim/webview";
 import { admitOffers, freshPortMemory, metroOffers, wsKey, type Offer, type PortsReader, type Reading } from "./ports";
@@ -60,6 +61,8 @@ export interface PanelDeps {
   showWeb(t: WebTarget): void;
   /** Says in the Browser tab why it shows nothing, or what is under way; with a label, its port button reads it. */
   sayWeb(status: string, loading?: boolean, label?: string): void;
+  /** Shows Set up a device on the Device tab (0.9.0), on its cards or one platform's steps, the window with it. */
+  setup(view?: SetupView): void;
 }
 
 export interface Deps {
@@ -359,7 +362,10 @@ export class Presence {
         else say("Could not open the port", `${name}'s ${port}: ${f.why}`);
         return;
       }
-      const outcome = await openInSimulator(f.info.local, simulator.run, { window: !panel, udid: preferred });
+      // Expo Go is put in where the device has none for the project's SDK (0.9.0), the panel saying how it goes.
+      const outcome = await openInSimulator(f.info.local, simulator.run, { window: !panel, udid: preferred, expo: simulator.expo, said: (t) => panel?.loading(clean(t, 120), deviceName) });
+      // No Xcode, or no iPhone: the panel shows what is missing, step by step, rather than a line.
+      if (panel && (outcome.kind === "no-xcode" || outcome.kind === "no-iphone")) { panel.setup(outcome.kind === "no-iphone" ? "ios" : "cards"); return; }
       if (outcome.kind === "opened") {
         const seen = { udid: outcome.udid, name: clean(outcome.name, 60) || "iPhone" };
         this.d.memory.set(owner, name, seen);
@@ -382,6 +388,7 @@ export class Presence {
   async deviceMenu(): Promise<MenuItem[] | null> {
     if (!this.d.panel?.isOpen()) return null;
     const listed = await listDevices(simulator.run);
+    if (listed.kind === "no-xcode") { this.d.panel.setup("cards"); return null; }
     if (listed.kind !== "ok") { this.d.panel.say(`${describe({ kind: listed.kind }).title}.`); return null; }
     const current = this.d.panel.device()?.udid.toUpperCase() ?? null;
     this.choices = new Map(listed.devices.map((d) => [d.udid.toUpperCase(), clean(d.name, 60) || "Simulator"]));
@@ -394,7 +401,9 @@ export class Presence {
         items.push({ label: g.title === "Running" ? `${label}  ${runtimeLabel(d.runtime)}` : label, kind: "checkbox", checked: d.udid.toUpperCase() === current, action: { type: "device", udid: d.udid } });
       }
     }
-    if (items.length === 0) items.push({ label: "No simulators: Xcode, Settings, Components installs the iOS platform", enabled: false });
+    if (items.length === 0) items.push({ label: "No simulators yet", enabled: false });
+    // Set up a device (0.9.0): what each platform still needs, and the commands for it.
+    items.push({ label: "", kind: "separator" }, { label: "Set up devices…", action: { type: "setup" } });
     return items;
   }
 
@@ -416,6 +425,7 @@ export class Presence {
       const chosen = this.choices.get(udid.toUpperCase()) ?? null;
       panel.loading(`Starting ${chosen ?? "that device"}…`, chosen);
       const r = await readyDevice(simulator.run, udid);
+      if (r.kind === "no-xcode" || r.kind === "no-iphone") { panel.setup(r.kind === "no-iphone" ? "ios" : "cards"); return; }
       if (r.kind !== "ready") { panel.say(`${describe({ kind: r.kind }).title}.`); return; }
       if (r.device.udid.toUpperCase() !== udid.toUpperCase()) { panel.say("That device is no longer on this Mac."); return; }
       const seen = { udid: r.device.udid, name: clean(r.device.name, 60) || "Simulator" };
@@ -445,6 +455,7 @@ export class Presence {
     const last = this.d.memory.getPanel();
     panel.loading(`Starting ${last?.name ?? "a simulator"}…`, last?.name ?? null);
     const r = await readyDevice(simulator.run, last?.udid ?? null);
+    if (r.kind === "no-xcode" || r.kind === "no-iphone") { panel.setup(r.kind === "no-iphone" ? "ios" : "cards"); return; }
     if (r.kind !== "ready") { const words = describe({ kind: r.kind }); panel.say(clean(`${words.title}. ${words.body}`, 200)); return; }
     const seen = { udid: r.device.udid, name: clean(r.device.name, 60) || "iPhone" };
     this.d.memory.setPanel(seen);
@@ -604,6 +615,7 @@ export class Presence {
     else if (a.type === "device") void this.pickDevice(a.udid);
     else if (a.type === "web-port") void this.pickWebPort(a.owner, a.name, a.port);
     else if (a.type === "dev-panel") void this.toggleDevPanel();
+    else if (a.type === "setup") this.d.panel?.setup("cards");
     else if (a.type === "forget-allowed") void this.forgetAllowed();
     else if (a.type === "stop") void this.d.relay.stop(a.id).then(() => this.render());
     else if (a.type === "login") app.setLoginItemSettings({ openAtLogin: checked });   // only when the person ticks it

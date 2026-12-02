@@ -125,7 +125,8 @@ test("the panel's bar offers its two tabs, the device and port buttons, the Brow
   // The bridge carries the bar's fixed words and no device or port: the pickers are made in the main process, from simctl's own list
   // and from what the workspace listens on.
   const preload = readFileSync("src/preload-simbar.ts", "utf8");
-  assert.ok(/act: \(action: Action\)/.test(preload) && /ACTIONS\.includes\(action\) \? action : ""/.test(preload));
+  // Set up a device's words (0.9.0) are let through only by isSetupAction, whose list is steps.ts's (test/devsetup.test.ts).
+  assert.ok(/act: \(action: Action \| string\)/.test(preload) && /ACTIONS\.includes\(action\) \|\| isSetupAction\(action\) \? action : ""/.test(preload));
   assert.match(preload, /const ACTIONS: readonly string\[\] = \["devices", "close", "tab-device", "tab-browser", "ports", "reload", "devtools", "size-phone", "size-tablet", "size-desktop", "size-fill", "open-link", "split", "expand"\];/);
   // The grip's drag carries a phase of four words and one number, and nothing else.
   assert.match(preload, /const PHASES: readonly string\[\] = \["start", "move", "end", "nudge"\];/);

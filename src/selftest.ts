@@ -18,6 +18,8 @@ import type { Item } from "./present/notify";
 import { desktop, external, refusals, setRole } from "./shell/hardening";
 import { simulator, type Runner } from "./sim/run";
 import type { SimPanel } from "./sim/panel";
+import type { DevSetup } from "./devsetup/controller";
+import { mac } from "./devsetup/mac";
 import { clampWidth, DEVICE_WIDTH, evenWidth, GRIP, MIN_PANEL } from "./sim/split";
 import { WEB_BAR_HEIGHT } from "./sim/browse";
 
@@ -37,6 +39,8 @@ export interface Hooks {
   SAFE: WebPreferences;
   fit(view: WebContentsView): void;
   getPanel(): SimPanel | null;
+  /** Set up a device's controller (0.9.0). */
+  getDevSetup(): DevSetup | null;
   /** The run's scratch folder, where the panel keeps its widths and the device memory its file. */
   getScratch(): string | null;
   /** Removes the run's scratch folder (the device memory's): app.exit skips will-quit. */
@@ -57,6 +61,13 @@ async function until<T>(what: string, f: () => T | Promise<T>, ms = 15_000): Pro
 }
 
 export async function runSelftest(h: Hooks): Promise<void> {
+  // Nothing of a run reaches the person's clipboard, the App Store, or Expo's downloads (0.9.0): the copy and open of Set up a device
+  // are recorded, and Expo Go's helper reads no manifest and fetches nothing, as if no SDK could be read.
+  const setupCopied: string[] = [];
+  const setupOpened: string[] = [];
+  mac.copy = (text) => { setupCopied.push(text); };
+  mac.open = (target) => { setupOpened.push(target); };
+  simulator.expo = { sdk: async () => null, home: "/nonexistent-selftest-home", install: async () => ({ why: "the self-test installs nothing" }) };
   let failed = 0;
   const check = (name: string, ok: boolean, detail = ""): void => {
     console.log(`${ok ? "ok  " : "FAIL"} ${name}${detail ? ` (${detail})` : ""}`);
@@ -271,7 +282,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("the bar names the device and the workspace's app", await bar.executeJavaScript("document.getElementById('name').textContent + '|' + document.getElementById('app').textContent") === "iPhone 17 Pro|demo · Metro 8081");
         const items = await presence.deviceMenu();
         const listed = (items ?? []).filter((m) => m.kind !== "separator").map((m) => `${m.label}${m.checked ? " (ticked)" : ""}`).join("|");
-        check("the picker lists the running device, ticked, then the others by runtime", listed === "Running|iPhone 17 Pro  iOS 26.5 (ticked)|iOS 26.5|iPhone 17", listed);
+        check("the picker lists the running device, ticked, then the others by runtime, and Set up devices… last", listed === "Running|iPhone 17 Pro  iOS 26.5 (ticked)|iOS 26.5|iPhone 17|Set up devices…", listed);
         // The bar's button asks the main process for the picker; a stand-in answers here, since a real menu waits for a click.
         let asked = 0;
         const realChoose = presence.chooseDevice;
@@ -796,6 +807,71 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("the offer clicked after Metro stopped ran nothing", !!click && ran.length === 0, ran.join(" | "));
       } finally { simulator.run = realRun; }
       presence.ports = null;
+    }
+
+    // 4i. Set up a device (0.9.0). With no Xcode, Dev Panel shows Set up a device rather than a line; its checks ask fixed programs
+    // alone (here a stand-in for each, and an empty disk); the bar's presses move between its screens, open a step's own target and
+    // copy only what the app made, a word the bar's bridge does not know reaching nothing; closing the panel takes it away.
+    {
+      const panel = h.getPanel();
+      const setup = h.getDevSetup();
+      const realRun = simulator.run;
+      const realDisk = mac.disk;
+      const ran: string[] = [];
+      simulator.run = async (file, args) => { ran.push([file, ...args].join(" ")); return { code: 1, stdout: "" }; };
+      mac.disk = { isDir: async () => false, isFile: async () => false, list: async () => [] };
+      setupCopied.length = 0;
+      setupOpened.length = 0;
+      try {
+        if (!panel || !setup) throw new Error("no panel or setup");
+        if (panel.open) await panel.close();
+        panel.setTab("device", true);
+        await presence.toggleDevPanel(null);
+        await until("Set up a device, checked", () => panel.status.setup !== null && panel.status.setup.checked !== "Checking…");
+        const s0 = panel.status.setup;
+        check("no Xcode: the panel shows Set up a device on its cards, with no device, Xcode next", panel.open && s0?.view === "cards" && panel.device === null && s0.ios.next === "Xcode" && s0.ios.total === 4, JSON.stringify(s0?.ios.next));
+        check("its checks asked xcode-select alone, which said no, and nothing more", ran.length > 0 && ran.every((c) => c === "/usr/bin/xcode-select -p"), ran.join(" | "));
+        const bar = await until("the panel's bar", () => webContents.getAllWebContents().find((w) => w.getURL() === h.policy.simbarUrl));
+        const heading = await until("the bar's Set up", async () => String(await bar.executeJavaScript("document.querySelector('#setup h1')?.textContent ?? ''")) || null);
+        const cards = Number(await bar.executeJavaScript("document.querySelectorAll('#setup .pcard').length"));
+        const hidden = String(await bar.executeJavaScript("getComputedStyle(document.getElementById('device')).display + '|' + getComputedStyle(document.getElementById('body')).display"));
+        // Drawn on the screen, not only in the page: the section is laid out below the bar with a height of its own (a class of the
+        // body's once matched the section's hiding rule, and the whole bar drew nothing).
+        const laid = Number(await bar.executeJavaScript("Math.round(document.getElementById('setup').getBoundingClientRect().height)"));
+        check("the bar draws it: its heading, iOS, Android and the agent's card, laid out, the device button and the note hidden", heading === "Set up a device" && cards === 3 && hidden === "none|none" && laid > 300, `${heading} ${cards} ${hidden} ${laid}`);
+        await bar.executeJavaScript("document.querySelector('[data-act=\"setup-ios\"]').click(); 1");
+        await until("iOS's steps", () => panel.status.setup?.view === "ios");
+        const drawn = await until("the steps drawn", async () => { const n = Number(await bar.executeJavaScript("document.querySelectorAll('#setup .step').length")); return n === 5 ? n : null; });
+        check("iOS's screen draws its five rows, the next one open", drawn === 5 && (await bar.executeJavaScript("document.querySelectorAll('#setup .step.next').length")) === 1);
+        await bar.executeJavaScript("document.querySelector('[data-act=\"open:xcode\"]').click(); 1");
+        await until("the App Store setupOpened", () => setupOpened.length > 0);
+        check("Xcode's step opens the App Store, by the app's own name for it", setupOpened.join() === "app-store-xcode", setupOpened.join());
+        // Words the bridge does not know reach nothing; Xcode's own step has no command, so its copy copies nothing.
+        await bar.executeJavaScript("window.oerbaSimbar.act('copy:../etc'); window.oerbaSimbar.act('open:https://example.com'); window.oerbaSimbar.act('copy:xcode'); window.oerbaSimbar.act('setup-start'); 1");
+        await bar.executeJavaScript("document.querySelector('[data-act=\"setup-agent\"]').click(); 1");
+        await until("the agent's screen", () => panel.status.setup?.view === "agent");
+        await bar.executeJavaScript("document.querySelector('[data-act=\"setup-copy-agent\"]').click(); 1");
+        await until("the prompt setupCopied", () => setupCopied.length > 0);
+        await sleep(200);
+        const prompt = setupCopied[0] ?? "";
+        check("Copy for your agent copied iOS's prompt, the person's own steps marked first", setupCopied.length === 1 && /^Set up this Mac/.test(prompt) && /\n1\. MINE: Xcode\./.test(prompt) && !/\nAndroid\n/.test(prompt) && /Never use sudo/.test(prompt), prompt.slice(0, 200));
+        check("nothing else was copied or opened, and Start did nothing with iOS not ready", setupOpened.length === 1 && panel.open && setup.isActive && panel.device === null, `${setupOpened.join()} ${panel.device}`);
+        // On the Browser tab it is out of sight, and its checks pause; the Device tab again resumes them.
+        panel.setTab("browser", true);
+        await sleep(300);
+        const paused = ran.length;
+        await sleep(5_600);
+        check("out of sight, the checks paused", ran.length === paused, `${ran.length - paused} more`);
+        panel.setTab("device");
+        await until("the checks resumed", () => ran.length > paused);
+        check("back on Device, Set up a device is shown again, as it was left", panel.status.setup?.view === "agent");
+        await panel.close();
+        check("closing the panel takes Set up a device with it", !panel.open && panel.status.setup === null && !setup.isActive);
+        panel.setTab("browser", true);
+      } finally {
+        simulator.run = realRun;
+        mac.disk = realDisk;
+      }
     }
 
     // 4c. An update, offered by a stand-in for electron-updater: downloaded by itself, said once, then the menu, the window and Restart.

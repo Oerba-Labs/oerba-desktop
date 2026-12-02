@@ -3,6 +3,8 @@
    Nothing a workspace, Oerba's API or a page said reaches any of it; the only inputs are what `simctl` printed on this Mac and the
    number a forward of the app's own took. */
 
+import { EXPO_GO_BUILDS } from "./expogo";
+
 /** The workspace ports that are Metro's: only these are offered "Open in iOS Simulator" (the web ports and 19006's web page are not). */
 export const METRO_PORTS: readonly number[] = [8081, 19000];
 
@@ -116,11 +118,13 @@ export function pickerGroups(devices: readonly Device[]): PickerGroup[] {
 
 /** How one press ended. */
 export type Outcome =
-  | { kind: "opened"; udid: string; name: string; booted: boolean; port: number; shown: boolean }
+  | { kind: "opened"; udid: string; name: string; booted: boolean; port: number; shown: boolean; put?: string }
   | { kind: "no-xcode" }
   | { kind: "no-iphone" }
   | { kind: "boot-failed" }
   | { kind: "no-expo-go"; name: string }
+  | { kind: "expo-go-unknown-sdk"; name: string; sdk: number }
+  | { kind: "expo-go-failed"; name: string; why: string }
   | { kind: "open-failed"; name: string }
   | { kind: "failed" };
 
@@ -129,11 +133,13 @@ export interface Say { title: string; body: string }
 /** What the person is told, from what was found. A name is a simulator's own ("iPhone 18 Pro") and is cut by the caller's `clean`. */
 export function describe(o: Outcome): Say {
   switch (o.kind) {
-    case "opened": return { title: "Oerba", body: `${o.booted ? "Booted" : "Used"} ${o.name} and opened exp://127.0.0.1:${o.port} in Expo Go${o.shown ? "" : ". the window could not be shown: open Device Hub (Simulator on Xcode 26 and earlier) yourself"}` };
-    case "no-xcode": return { title: "Xcode is needed for the Simulator", body: "Install Xcode from the App Store, open it once and let it install the iOS platform. Oerba installs nothing itself." };
+    case "opened": return { title: "Oerba", body: `${o.booted ? "Booted" : "Used"} ${o.name}${o.put ? `, put Expo Go ${o.put} in it,` : ""} and opened exp://127.0.0.1:${o.port} in Expo Go${o.shown ? "" : ". the window could not be shown: open Device Hub (Simulator on Xcode 26 and earlier) yourself"}` };
+    case "no-xcode": return { title: "Xcode is needed for the Simulator", body: "Install Xcode from the App Store, open it once and let it install the iOS platform. Set up a device, in the dev panel, says each step." };
     case "no-iphone": return { title: "No iPhone simulator", body: "Xcode has no iPhone simulator yet: open Xcode, then Settings, Components, and install the iOS platform." };
     case "boot-failed": return { title: "The Simulator did not start", body: "An iPhone simulator would not boot. Open Simulator yourself and try again." };
-    case "no-expo-go": return { title: "Expo Go is not in the Simulator", body: `Not in ${o.name}. Expo's page for Expo Go offers a build for the iOS Simulator: install it there, then press again.` };
+    case "no-expo-go": return { title: "Expo Go is not in the Simulator", body: `Not in ${o.name}, and the project's Expo SDK could not be read to choose its build. Start Metro in the workspace, then press again.` };
+    case "expo-go-unknown-sdk": return { title: `Expo Go for SDK ${o.sdk} is not one this Oerba carries`, body: `It carries Expo Go for SDK ${Object.keys(EXPO_GO_BUILDS).join(", ")}. Update Oerba, or install Expo Go for SDK ${o.sdk} in ${o.name} yourself: Expo's page for Expo Go offers a build for the iOS Simulator.` };
+    case "expo-go-failed": return { title: "Expo Go could not be put in", body: `Into ${o.name}: ${o.why}. Press again to try once more.` };
     case "open-failed": return { title: "Expo Go would not open it", body: `${o.name} refused the address. Is Metro running in the workspace?` };
     case "failed": return { title: "The Simulator could not be used", body: "Something went wrong asking Xcode. Try again, or open Simulator yourself." };
   }

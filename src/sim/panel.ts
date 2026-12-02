@@ -16,7 +16,10 @@
    Since 0.7.1 the person sizes it (src/sim/split.ts): the bar's grip, its left edge, is dragged to share the window between Oerba's
    page and the panel, each tab keeping its own width, a double-click swapping it with an even split; and the Browser tab's Expand
    gives the panel the whole window. The grip and Expand are the bar's, whose messages are checked to come from it; the workspace's
-   page in the Browser tab has no way to either. */
+   page in the Browser tab has no way to either.
+   Since 0.9.0 the Device tab shows Set up a device (src/devsetup/) where Xcode or a simulator is missing, or from the device picker:
+   the bar's own page, over the device, the device's picture hidden meanwhile. Its presses are the bar's, a word of a fixed list
+   (src/devsetup/steps.ts, isSetupAction), handed to its controller. */
 
 import { BrowserWindow, ipcMain, session, WebContentsView, type IpcMainEvent, type IpcMainInvokeEvent, type Menu, type WebPreferences } from "electron";
 import path from "node:path";
@@ -30,6 +33,8 @@ import { clampWidth, columnWidth, dragWidth, GRIP, grabOffset, isExpandKey, LONG
 import { SimServer, type SimServing } from "./server";
 import { freshWebState, PanelBrowser, type WebState, type WebTarget } from "./webview";
 import type { Palette } from "../present/look";
+import type { SetupBar } from "../devsetup/controller";
+import { isSetupAction } from "../devsetup/steps";
 
 /** The preview's session: named, so that every preview shares one, and without "persist:", so it is kept in memory alone. */
 export const SIM_PARTITION = "oerba-iphone-panel";
@@ -54,6 +59,12 @@ export interface PanelHooks {
   deviceTab(): void;
   /** The numbers a workspace's forwards took on this Mac now. */
   forwards(owner: string, name: string): number[];
+  /** A press in Set up a device (0.9.0), one of isSetupAction's words: its controller's (src/devsetup/controller.ts). */
+  setup(action: string): void;
+  /** Set up a device came into sight again (the Device tab chosen, the panel back in its room): its checks resume. */
+  setupSeen(): void;
+  /** The panel closed: Set up a device stops. */
+  setupGone(): void;
 }
 
 /** What the panel shows: a workspace's Metro port, by the workspace's owner and name and the port's number in the workspace. */
@@ -70,6 +81,8 @@ export interface BarState {
   expanded: boolean;
   /** Oerba's palette, which the bar wears (src/present/look.ts), or none: its own colours, following the app's scheme. */
   look: Palette | null;
+  /** Set up a device, while it is shown on the Device tab (0.9.0); null otherwise. */
+  setup: SetupBar | null;
 }
 
 /** What the bar says while the panel shows a device and no app (it was opened on its own, from the menus' Dev Panel). */
@@ -80,7 +93,7 @@ export class SimPanel {
   private preview: WebContentsView | null = null;
   private udid: string | null = null;
   private ctx: PanelContext | null = null;
-  private state: BarState = { device: "iPhone", app: "", status: "", loading: false, tab: "device", web: freshWebState(), filled: true, expanded: false, look: null };
+  private state: BarState = { device: "iPhone", app: "", status: "", loading: false, tab: "device", web: freshWebState(), filled: true, expanded: false, look: null, setup: null };
   /** How the window is shared with Oerba's page (src/sim/split.ts): each tab's dragged width, its even split, and Expand. */
   private split: SplitState;
   /** Where in the grip a drag was taken, while one is under way. */
@@ -137,6 +150,7 @@ export class SimPanel {
       else if (action === "open-link") this.web.openHeld();
       else if (action === "split") this.evenSplit();
       else if (action === "expand") this.expand(!this.split.expanded);
+      else if (isSetupAction(action)) { if (this.state.setup !== null) this.hooks.setup(action); }
       else if (typeof action === "string" && action.startsWith("size-")) {
         const size = SIZE_NAMES.find((n) => `size-${n}` === action);
         if (size) this.web.setSize(size);
@@ -165,6 +179,7 @@ export class SimPanel {
     this.put({ tab });
     if (quiet || this.aside) return;
     if (tab === "browser") { if (!this.web.target) this.hooks.browse(); }
+    else if (this.state.setup !== null) this.hooks.setupSeen();
     else if (this.udid === null && !this.state.loading) this.hooks.deviceTab();
   }
 
@@ -253,6 +268,7 @@ export class SimPanel {
 
   private settle(was: boolean): void {
     if (this.aside === was) return;
+    if (!this.aside && this.state.setup !== null && this.tabNow === "device") this.hooks.setupSeen();
     // Stepping aside gives Oerba's page back the window, Expand or not.
     if (this.aside) this.unexpand();
     this.layout();
@@ -349,6 +365,8 @@ export class SimPanel {
     // An app's panel is its workspace's room's; with none, it stays where it was put (Presence, toggleDevPanel and adopt). An app
     // opened is shown on the Device tab.
     if (ctx) { this.belongTo(workspaceKey(ctx.owner, ctx.name)); this.setTab("device", true); }
+    // An app opened, or a device chosen, is what the person wants to see: Set up a device makes way for it.
+    if (this.state.setup !== null) this.hooks.setup("setup-close");
     const idle = ctx ? "" : NO_APP;
     if (this.bar && this.preview && this.previewReady && this.server.alive && this.server.running?.udid === udid) { this.put({ device: name, status: idle, loading: false }); return; }
     // A preview of another device, or of a serve-sim no longer running, goes first: its origin is allowed no longer.
@@ -453,13 +471,37 @@ export class SimPanel {
       this.web.layout(null);
       // The bar fills the column until a preview has loaded: its page then shows the loading state, or why the panel is empty.
       this.preview?.setBounds({ x: width - w + g, y: BAR_HEIGHT, width: Math.max(0, w - g), height: Math.max(0, height - BAR_HEIGHT) });
-      this.preview?.setVisible(this.previewReady);
+      this.preview?.setVisible(this.previewReady && this.state.setup === null);
     }
     if (this.filled !== this.state.filled) this.put({});
   }
 
   /** Whether nothing but the Browser tab's page lies over the bar's view below its rows: on Browser, or before the phone's picture. */
-  private get filled(): boolean { return this.tabNow === "browser" || !(this.preview !== null && this.previewReady); }
+  private get filled(): boolean { return this.tabNow === "browser" || this.state.setup !== null || !(this.preview !== null && this.previewReady); }
+
+  /** Shows Set up a device on the Device tab, over the device, whose picture is hidden meanwhile; opens the panel on the Device tab if
+      it is closed. Drawn again with each check. */
+  showSetup(bar: SetupBar): void {
+    const win = this.hooks.window();
+    if (!win) return;
+    if (!this.bar) this.tabNow = "device";
+    const first = this.state.setup === null;
+    this.state = { ...this.state, setup: bar };
+    this.openBar(win);
+    if (first) this.layout();
+    this.put({});
+  }
+
+  /** Takes Set up a device away: the device's picture shows again, or the bar says why there is none. */
+  hideSetup(): void {
+    if (this.state.setup === null) return;
+    this.state = { ...this.state, setup: null };
+    this.layout();
+    this.put({});
+  }
+
+  /** Whether Set up a device is in sight: open on the Device tab, in its room, showing it. */
+  get setupInSight(): boolean { return this.open && !this.aside && this.tabNow === "device" && this.state.setup !== null; }
 
   /** Says what the panel is doing (a device starting) or why it did not, in the bar. Nothing while it is closed. */
   say(s: Partial<BarState>): void {
@@ -478,6 +520,7 @@ export class SimPanel {
   /** Closes the panel and stops serve-sim. */
   async close(): Promise<void> {
     const win = this.hooks.window();
+    if (this.state.setup !== null) { this.state = { ...this.state, setup: null }; this.hooks.setupGone(); }
     this.udid = null;
     this.ctx = null;
     this.roomKey = null;

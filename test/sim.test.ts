@@ -100,7 +100,12 @@ test("the address is built from an integer port alone", () => {
 test("what the person is told for each outcome", () => {
   assert.match(describe({ kind: "no-xcode" }).body, /Install Xcode from the App Store, open it once/);
   assert.match(describe({ kind: "no-xcode" }).body, /iOS platform/);
-  assert.match(describe({ kind: "no-expo-go", name: "iPhone 18 Pro" }).body, /Expo Go.*iOS Simulator|iOS Simulator.*install/);
+  // Since 0.9.0 Oerba puts Expo Go in itself: missing and not put in, it is because the project's SDK could not be read.
+  assert.match(describe({ kind: "no-expo-go", name: "iPhone 18 Pro" }).body, /Not in iPhone 18 Pro.*Expo SDK could not be read.*Start Metro/);
+  assert.match(describe({ kind: "expo-go-unknown-sdk", name: "iPhone 18 Pro", sdk: 61 }).title, /SDK 61 is not one this Oerba carries/);
+  assert.match(describe({ kind: "expo-go-unknown-sdk", name: "iPhone 18 Pro", sdk: 61 }).body, /carries Expo Go for SDK 58\..*Update Oerba/);
+  assert.match(describe({ kind: "expo-go-failed", name: "iPhone 18 Pro", why: "the download stopped short" }).body, /Into iPhone 18 Pro: the download stopped short\. Press again/);
+  assert.match(describe({ kind: "opened", udid: FIRST, name: "iPhone 18 Pro", booted: false, port: 8082, shown: true, put: "58.0.7" }).body, /Used iPhone 18 Pro, put Expo Go 58\.0\.7 in it, and opened/);
   assert.match(describe({ kind: "opened", udid: FIRST, name: "iPhone 18 Pro", booted: true, port: 8082, shown: true }).body, /Booted iPhone 18 Pro and opened exp:\/\/127\.0\.0\.1:8082/);
   assert.match(describe({ kind: "opened", udid: FIRST, name: "iPhone 18 Pro", booted: false, port: 8082, shown: true }).body, /Used iPhone 18 Pro/);
   assert.match(describe({ kind: "opened", udid: FIRST, name: "iPhone 18 Pro", booted: true, port: 8082, shown: false }).body, /window could not be shown/);

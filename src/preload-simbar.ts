@@ -2,6 +2,7 @@
    is the bundled bar in its own top frame. The main process checks the sender again on every message. */
 
 import { contextBridge, ipcRenderer } from "electron";
+import { isSetupAction } from "./devsetup/steps";
 
 type Action = "devices" | "close" | "tab-device" | "tab-browser" | "ports" | "reload" | "devtools" | "size-phone" | "size-tablet" | "size-desktop" | "size-fill" | "open-link" | "split" | "expand";
 const ACTIONS: readonly string[] = ["devices", "close", "tab-device", "tab-browser", "ports", "reload", "devtools", "size-phone", "size-tablet", "size-desktop", "size-fill", "open-link", "split", "expand"];
@@ -16,7 +17,8 @@ if (bundled) {
     getState: (): Promise<unknown> => ipcRenderer.invoke("simbar:get"),
     onState: (cb: (state: unknown) => void): void => { ipcRenderer.on("simbar:state", (_event, state: unknown) => cb(state)); },
     // The bar's own words alone, and the main process acts on nothing else (src/sim/panel.ts): no device and no port is named here.
-    act: (action: Action): Promise<void> => ipcRenderer.invoke("simbar:act", ACTIONS.includes(action) ? action : ""),
+    // Set up a device's (0.9.0) are a screen's name, or a step's id after copy: or open: (src/devsetup/steps.ts, isSetupAction).
+    act: (action: Action | string): Promise<void> => ipcRenderer.invoke("simbar:act", ACTIONS.includes(action) || isSetupAction(action) ? action : ""),
     resize: (phase: string, x: number): void => {
       if (PHASES.includes(phase) && typeof x === "number" && Number.isFinite(x)) ipcRenderer.send("simbar:resize", phase, x);
     },
