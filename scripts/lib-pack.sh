@@ -34,6 +34,23 @@ assert_no_selftest() {
   return $bad
 }
 
+# The Android dev panel's helper beside app.asar (Contents/Resources/serve-emu, 0.10.0): every file but Oerba's own front is the copy
+# that was reviewed (scripts/stage-serve-emu.mjs's PINNED.all), the front is there, and nothing in it is a Mach-O binary: it is
+# scripts and the page's files, and scrcpy's server, which runs on the device.
+assert_serve_emu() {
+  local app="$1" bad=0 root f
+  root="$app/Contents/Resources/serve-emu"
+  node scripts/stage-serve-emu.mjs --check "$root" || bad=1
+  for f in dist/serve-emu.mjs oerba/front.mjs client/index.html vendor/scrcpy-server-v4.0 NOTICE.md licences/serve-emu.txt licences/mediabunny.txt; do
+    [ -f "$root/$f" ] || { echo "MISSING from serve-emu: $f" >&2; bad=1; }
+  done
+  while IFS= read -r -d '' f; do
+    file -b "$f" | grep -q '^Mach-O' && { echo "A BINARY IN serve-emu: ${f#"$root"/}" >&2; bad=1; }
+  done < <(find "$root" -type f -print0)
+  [ "$bad" = 0 ] && echo "serve-emu as staged"
+  return $bad
+}
+
 # The dev panel's helper beside app.asar (Contents/Resources/serve-sim): the version package.json pins, the parts
 # scripts/stage-serve-sim.mjs carries, and none it leaves out. With "signed", every binary and bundle in it must also verify
 # strictly and carry the app's own Team ID: the helper process runs under the hardened runtime with library validation on, so a

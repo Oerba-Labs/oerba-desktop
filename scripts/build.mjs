@@ -5,6 +5,7 @@
 // Type errors are tsc's (npm run typecheck), not esbuild's.
 import { build } from "esbuild";
 import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { stageServeEmu } from "./stage-serve-emu.mjs";
 import { stageServeSim } from "./stage-serve-sim.mjs";
 
 const packaged = process.argv.includes("--app");
@@ -38,9 +39,12 @@ if (packaged) {
   // The dev panel's helper, beside app.asar rather than in it (electron-builder.yml's extraResources): its native code, and the
   // libraries it hands the simulator, must be files on disk.
   stageServeSim("build/resources/serve-sim");
+  // The Android dev panel's helper (0.10.0), beside it: serve-emu, the hub's page, scrcpy's server, and Oerba's front for them.
+  await stageServeEmu("build/resources/serve-emu");
 } else {
   // A development run uses serve-sim as the packed app carries it, changed as it is there (src/sim/server.ts).
   stageServeSim(`${out}/resources/serve-sim`);
+  await stageServeEmu(`${out}/resources/serve-emu`);
   // The forged-update run's own entry (npm run tamper); the packaged bundle above never builds it.
   await build({ ...common, ...node, entryPoints: ["src/tamper.ts"], outfile: "dist/tamper.js", external: ["electron"] });
   const tests = readdirSync("test").filter((f) => f.endsWith(".test.ts")).map((f) => `test/${f}`);

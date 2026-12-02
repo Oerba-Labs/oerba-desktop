@@ -37,7 +37,8 @@ import { DevSetup, type SetupView } from "./devsetup/controller";
 import { probeAll as probeDevices } from "./devsetup/probe";
 import { mac } from "./devsetup/mac";
 import { simulator } from "./sim/run";
-import { installIos, readSdk, type FetchBytes, type FetchManifest } from "./sim/expogo-get";
+import { installAndroid, installIos, readSdk, type FetchBytes, type FetchManifest } from "./sim/expogo-get";
+import { android, startedCount, stopStarted } from "./sim/android-run";
 
 // Before anything loads: a packaged app opened with a command-line switch (a debugger port, no sandbox, no web security)
 // is being asked to run loosened, and does not start. An unpackaged run is the developer's own and is unaffected.
@@ -361,6 +362,11 @@ app.whenReady().then(() => {
     home: homedir(),
     install: (udid, build, progress) => installIos(udid, build, { dir: path.join(app.getPath("userData"), "expo-go"), fetchFn: fetchBytes, run: simulator.run }, progress),
   };
+  // And into an Android emulator (0.10.0): the APK, kept beside the iOS build, installed by the SDK's own adb.
+  android.expo = {
+    sdk: (port) => readSdk(port, fetchManifest),
+    install: (serial, adb, build, progress, replacing) => installAndroid(serial, adb, build, { dir: path.join(app.getPath("userData"), "expo-go"), fetchFn: fetchBytes, run: android.deps.run }, progress, replacing),
+  };
   // Set up a device (0.9.0): its checks, which only read, every few seconds while it is in sight; what it copies and opens.
   devSetup = new DevSetup({
     probe: () => probeDevices({ run: simulator.run, disk: mac.disk, home: homedir(), env: process.env }),
@@ -385,7 +391,7 @@ app.whenReady().then(() => {
   }, splitMemory);
   const memory = new DeviceMemory(path.join(scratch ?? app.getPath("userData"), "devices.json"));
   const devPanel = {
-    show: (udid: string, name: string, ctx: { owner: string; name: string; remote: number } | null) => { showWindow(); return panel ? panel.show(udid, name, ctx) : Promise.resolve(); },
+    show: (udid: string, name: string, ctx: { owner: string; name: string; remote: number } | null, serial?: string) => { showWindow(); return panel ? panel.show(udid, name, ctx, serial) : Promise.resolve(); },
     close: () => panel?.close() ?? Promise.resolve(),
     loading: (status: string, device?: string | null) => { showWindow(); panel?.loading(status, device ?? null); },
     isOpen: () => panel?.open ?? false,
@@ -422,10 +428,23 @@ app.whenReady().then(() => {
 });
 
 // Quitting waits for serve-sim to take its loader out of the simulator (at most its stop's ten seconds), then quits again: a loader
-// left behind names a library inside this app, which apps launched later in that simulator would look for.
+// left behind names a library inside this app, which apps launched later in that simulator would look for. It stops the Android
+// helper too, and the emulators this app started (0.10.0): they have no window, so nothing else would close them.
+let androidDone = false;
 app.on("before-quit", (e) => {
   quitting = true;
-  if (panel?.server.alive) { e.preventDefault(); void panel.close().finally(() => app.quit()); }
+  const helpers = !!panel && (panel.server.alive || panel.emu.alive);
+  const emulators = !androidDone && startedCount() > 0;
+  if (!helpers && !emulators) return;
+  e.preventDefault();
+  void (async () => {
+    try { if (helpers) await panel?.close(); }
+    finally {
+      androidDone = true;
+      await stopStarted(android.deps).catch(() => 0);
+      app.quit();
+    }
+  })();
 });
 app.on("will-quit", () => { presence?.stop(); updater.stop(); void relay.stopAll(); });
 app.on("window-all-closed", () => { /* the menu bar item keeps the app running */ });

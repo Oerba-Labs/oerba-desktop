@@ -20,6 +20,7 @@ assert_no_selftest "$app" "$scratch" || { echo "The self-test, tests or sources 
 
 echo "== the dev panel's helper is beside app.asar, as staged (its signatures are the release's to check)"
 assert_serve_sim "$app" || { echo "serve-sim is not as staged." >&2; exit 1; }
+assert_serve_emu "$app" || { echo "serve-emu is not as staged." >&2; exit 1; }
 
 echo "== latest-mac.yml reduces to the zip alone, checked against the zip"
 mkdir "$scratch/rel"

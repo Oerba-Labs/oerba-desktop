@@ -3,12 +3,13 @@
    in the iOS Simulator (0.6.3), each asked once, since there a workspace's code can read the Mac's files (SECURITY.md).
    Kept in one small file of the app's own (devices.json in its data folder, mode 0600), read and written whole, and held to its
    shape on the way in and out: at most MAX_REMEMBERED workspaces, each named `owner/workspace` in On-Demand's strict shape, each
-   device a UUID-shaped UDID and a plain name. A file that is not that is read as empty, and nothing in it is ever run or opened:
-   a remembered UDID is only a preference, used when simctl still lists it (pickDevice). */
+   device a UUID-shaped UDID, or since 0.10.0 an Android emulator's `avd:<name>`, and a plain name. A file that is not that is read as
+   empty, and nothing in it is ever run or opened: a remembered device is only a preference, used when simctl or the SDK's emulator
+   still lists it (pickDevice, pickEmulator). */
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { isUdid } from "./decide";
+import { isDeviceId } from "./android";
 
 export interface Remembered { udid: string; name: string }
 
@@ -32,7 +33,7 @@ export function parseRemembered(text: string): Map<string, Remembered> {
   for (const e of list.slice(-MAX_REMEMBERED)) {
     if (typeof e !== "object" || e === null) continue;
     const { key, udid, name } = e as Record<string, unknown>;
-    if (typeof key !== "string" || !KEY.test(key) || !isUdid(udid) || typeof name !== "string" || !NAME.test(name)) continue;
+    if (typeof key !== "string" || !KEY.test(key) || !isDeviceId(udid) || typeof name !== "string" || !NAME.test(name)) continue;
     out.delete(key);
     out.set(key, { udid, name });
   }
@@ -46,7 +47,7 @@ export function parsePanelDevice(text: string): Remembered | null {
   const e = typeof root === "object" && root !== null ? (root as { panel?: unknown }).panel : null;
   if (typeof e !== "object" || e === null) return null;
   const { udid, name } = e as Record<string, unknown>;
-  return isUdid(udid) && typeof name === "string" && NAME.test(name) ? { udid, name } : null;
+  return isDeviceId(udid) && typeof name === "string" && NAME.test(name) ? { udid, name } : null;
 }
 
 /** The workspaces the person has let run in the iOS Simulator, from the file's text, held to the key's shape; oldest first. */
@@ -92,7 +93,7 @@ export class DeviceMemory {
       the device is remembered for this run and asked again next time. */
   set(owner: string, name: string, r: Remembered): void {
     const k = workspaceKey(owner, name);
-    if (k === null || !isUdid(r.udid) || !NAME.test(r.name)) return;
+    if (k === null || !isDeviceId(r.udid) || !NAME.test(r.name)) return;
     const m = this.load();
     m.delete(k);
     m.set(k, { udid: r.udid, name: r.name });
@@ -107,7 +108,7 @@ export class DeviceMemory {
   }
 
   setPanel(r: Remembered): void {
-    if (!isUdid(r.udid) || !NAME.test(r.name)) return;
+    if (!isDeviceId(r.udid) || !NAME.test(r.name)) return;
     this.load();
     if (this.panelDevice?.udid === r.udid && this.panelDevice.name === r.name) return;
     this.panelDevice = { udid: r.udid, name: r.name };

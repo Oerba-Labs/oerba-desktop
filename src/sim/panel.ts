@@ -19,7 +19,10 @@
    page in the Browser tab has no way to either.
    Since 0.9.0 the Device tab shows Set up a device (src/devsetup/) where Xcode or a simulator is missing, or from the device picker:
    the bar's own page, over the device, the device's picture hidden meanwhile. Its presses are the bar's, a word of a fixed list
-   (src/devsetup/steps.ts, isSetupAction), handed to its controller. */
+   (src/devsetup/steps.ts, isSetupAction), handed to its controller.
+   Since 0.10.0 the Device tab shows an Android emulator too (an id `avd:<name>`), drawn and driven by Expo's serve-emu behind Oerba's
+   own front (src/sim/emu-front.ts, run by src/sim/emu-server.ts), in the same preview, role and session, at that front's origin. One
+   helper runs at a time: showing an emulator stops serve-sim, and showing a simulator stops the front. */
 
 import { BrowserWindow, ipcMain, session, WebContentsView, type IpcMainEvent, type IpcMainInvokeEvent, type Menu, type WebPreferences } from "electron";
 import path from "node:path";
@@ -31,6 +34,9 @@ import { workspaceKey } from "./remember";
 import { BAR_HEIGHT, previewRequestAllowed, previewUrl } from "./serve";
 import { clampWidth, columnWidth, dragWidth, GRIP, grabOffset, isExpandKey, LONG_NUDGE, MIN_PAGE, MIN_PANEL, NUDGE, SplitMemory, type SplitState } from "./split";
 import { SimServer, type SimServing } from "./server";
+import { avdOf } from "./android";
+import { android } from "./android-run";
+import { EmuServer } from "./emu-server";
 import { freshWebState, PanelBrowser, type WebState, type WebTarget } from "./webview";
 import type { Palette } from "../present/look";
 import type { SetupBar } from "../devsetup/controller";
@@ -121,11 +127,14 @@ export class SimPanel {
   get device(): string | null { return this.udid; }
   /** serve-sim. Replaced only by the self-test, with one that starts nothing. */
   server: SimServing = new SimServer();
+  /** The Android helper (0.10.0). Replaced only by the self-test. */
+  emu: SimServing = new EmuServer(() => android.deps.sdk());
 
   constructor(private readonly policy: NavPolicy, private readonly safe: WebPreferences, private readonly hooks: PanelHooks, private readonly memory: SplitMemory = new SplitMemory(null)) {
     this.split = { kept: { ...memory.kept }, even: {}, expanded: false };
     this.web = new PanelBrowser(policy, safe, { window: () => hooks.window(), forwards: (o, n) => hooks.forwards(o, n), changed: (w) => this.putWeb(w), key: (i) => this.key(i, false) });
     this.server.onGone = () => this.lost();
+    this.emu.onGone = () => this.lost();
     // The preview's session reaches serve-sim's origin and nothing else (previewRequestAllowed).
     session.fromPartition(SIM_PARTITION).webRequest.onBeforeRequest((details, callback) => {
       const ok = previewRequestAllowed(details.url, this.policy.simOrigin);
@@ -356,9 +365,10 @@ export class SimPanel {
     return false;
   }
 
-  /** Shows the panel for this device and this workspace's app (none, opened on its own), and starts serve-sim for it; a panel
-      already open for another device moves to this one, and one already showing this device keeps its serve-sim and preview. */
-  async show(udid: string, name: string, ctx: PanelContext | null): Promise<void> {
+  /** Shows the panel for this device and this workspace's app (none, opened on its own), and starts its helper: serve-sim for a
+      simulator, the Android front for an emulator, by the serial adb listed it by; a panel already open for another device moves to
+      this one, and one already showing this device keeps its helper and preview. */
+  async show(udid: string, name: string, ctx: PanelContext | null, serial?: string): Promise<void> {
     const win = this.hooks.window();
     if (!win) return;
     this.udid = udid;
@@ -369,16 +379,22 @@ export class SimPanel {
     // An app opened, or a device chosen, is what the person wants to see: Set up a device makes way for it.
     if (this.state.setup !== null) this.hooks.setup("setup-close");
     const idle = ctx ? "" : NO_APP;
-    if (this.bar && this.preview && this.previewReady && this.server.alive && this.server.running?.udid === udid) { this.put({ device: name, status: idle, loading: false }); return; }
-    // A preview of another device, or of a serve-sim no longer running, goes first: its origin is allowed no longer.
-    if (this.server.running?.udid !== udid) { this.dropPreview(); this.layout(); }
-    const refused = this.hooks.refuse();
+    const emulator = avdOf(udid) !== null;
+    const server = emulator ? this.emu : this.server;
+    const same = server.running?.udid === udid && (!emulator || server.running.serial === serial);
+    if (this.bar && this.preview && this.previewReady && server.alive && same) { this.put({ device: name, status: idle, loading: false }); return; }
+    // A preview of another device, or of a helper no longer running, goes first: its origin is allowed no longer.
+    if (!same) { this.dropPreview(); this.layout(); }
+    // serve-sim's rule alone (it names a library inside the app to the simulator): an emulator's helper hands the device nothing of the app's.
+    const refused = emulator ? null : this.hooks.refuse();
     this.put({ device: name, status: refused ?? "Starting the panel…", loading: refused === null });
     this.openBar(win);
     if (refused !== null) return;
-    const started = await this.server.start(udid);
+    // One helper at a time: the other platform's stops first.
+    await (emulator ? this.server : this.emu).stop();
+    const started = await server.start(udid, serial);
     // Closed while it started: whatever started is stopped, so that nothing runs, or stays armed in the simulator, without a panel.
-    if (this.udid !== udid || !this.bar) { await this.server.stop(); return; }
+    if (this.udid !== udid || !this.bar) { await server.stop(); return; }
     if ("why" in started) {
       this.dropPreview();
       this.layout();
@@ -538,6 +554,7 @@ export class SimPanel {
     this.hooks.relayout();
     if (bar) this.hooks.changed();
     await this.server.stop();
+    await this.emu.stop();
   }
 
   private clearReveal(): void {
@@ -563,7 +580,7 @@ export class SimPanel {
   private lost(): void {
     this.dropPreview();
     this.layout();
-    if (this.bar) this.put({ loading: false, status: this.ctx ? "The panel's helper stopped. Open in iOS Simulator starts it again." : "The panel's helper stopped. Close the panel and choose Dev Panel to start it again." });
+    if (this.bar) this.put({ loading: false, status: this.ctx ? "The panel's helper stopped. Open the app on the device again to start it." : "The panel's helper stopped. Close the panel and choose Dev Panel to start it again." });
   }
 
   /** Records what the bar says, the workspace and app always from the panel's context, and sends it to the bar if it is there. */

@@ -17,6 +17,7 @@ import { consent, sink } from "./present/presence";
 import type { Item } from "./present/notify";
 import { desktop, external, refusals, setRole } from "./shell/hardening";
 import { simulator, type Runner } from "./sim/run";
+import { android, type AndroidDeps } from "./sim/android-run";
 import type { SimPanel } from "./sim/panel";
 import type { DevSetup } from "./devsetup/controller";
 import { mac } from "./devsetup/mac";
@@ -68,6 +69,10 @@ export async function runSelftest(h: Hooks): Promise<void> {
   mac.copy = (text) => { setupCopied.push(text); };
   mac.open = (target) => { setupOpened.push(target); };
   simulator.expo = { sdk: async () => null, home: "/nonexistent-selftest-home", install: async () => ({ why: "the self-test installs nothing" }) };
+  // And no Android SDK (0.10.0), unless a check gives it a stand-in: nothing of a run asks this Mac's adb or starts its emulators.
+  const noAndroid: AndroidDeps = { run: async () => ({ code: 1, stdout: "" }), start: () => false, sdk: async () => null, env: {}, sleep: async () => undefined };
+  android.deps = noAndroid;
+  android.expo = { sdk: async () => null, install: async () => ({ why: "the self-test installs nothing" }) };
   let failed = 0;
   const check = (name: string, ok: boolean, detail = ""): void => {
     console.log(`${ok ? "ok  " : "FAIL"} ${name}${detail ? ` (${detail})` : ""}`);
@@ -461,6 +466,81 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("pressed outside any room, it belongs to none and follows the page", panel.open && panel.room === null && !panel.aside && oerba.getBounds().width === W - deviceW(W));
         await presence.toggleDevPanel();
         check("  and closes", !panel.open);
+        // 4g''. Android (0.10.0), against a stand-in SDK with one emulator running and a stand-in helper: the picker lists it after the
+        // simulators; choosing it shows it in the panel by the serial adb gave; a press opens the app there through the forward, with no
+        // question first (an emulator is a virtual machine); and with no SDK, Android's steps show.
+        {
+          const AVD = "Selftest_Phone";
+          const ID = `avd:${AVD}`;
+          const SERIAL = "emulator-5554";
+          const SDK = { root: "/nonexistent-selftest-sdk", adb: "/nonexistent-selftest-sdk/platform-tools/adb", emulator: "/nonexistent-selftest-sdk/emulator/emulator" };
+          const adb: string[] = [];
+          const booted: string[] = [];
+          let haveSdk = true;
+          android.deps = {
+            env: {}, sleep: async () => undefined, sdk: async () => (haveSdk ? SDK : null),
+            start: (file, args) => { booted.push([file, ...args].join(" ")); return false; },
+            run: async (file, args) => {
+              const said = args.join(" ");
+              adb.push(`${file === SDK.adb ? "adb" : file === SDK.emulator ? "emulator" : file} ${said}`);
+              if (file === SDK.emulator && said === "-list-avds") return { code: 0, stdout: `${AVD}\n` };
+              if (file !== SDK.adb) return { code: 1, stdout: "" };
+              if (said === "devices") return { code: 0, stdout: `List of devices attached\n${SERIAL}\tdevice\n` };
+              if (said === `-s ${SERIAL} emu avd name`) return { code: 0, stdout: `${AVD}\nOK\n` };
+              if (said === `-s ${SERIAL} shell pm list packages host.exp.exponent`) return { code: 0, stdout: "package:host.exp.exponent\n" };
+              if (said === `-s ${SERIAL} shell dumpsys package host.exp.exponent`) return { code: 0, stdout: "    versionName=58.0.6\n" };
+              if (said.startsWith(`-s ${SERIAL} shell am start `)) return { code: 0, stdout: "Starting: Intent { act=android.intent.action.VIEW }\n" };
+              return { code: 0, stdout: "" };
+            },
+          };
+          android.expo = { sdk: async () => 58, install: async () => ({ why: "the self-test installs nothing" }) };
+          const realEmu = panel.emu;
+          // Set up a device, shown below, checks a Mac with nothing on it, as 4i's does: it keeps what it last found, and nothing of
+          // this Mac's own disk is read.
+          const realDisk = mac.disk;
+          mac.disk = { isDir: async () => false, isFile: async () => false, list: async () => [] };
+          const emuStarted: string[] = [];
+          panel.emu = { running: null, alive: false, start: async (id, serial) => { emuStarted.push(`${id} ${serial ?? ""}`); return { why: "a stand-in starts nothing" }; }, stop: async () => undefined };
+          try {
+            await presence.toggleDevPanel();
+            const menu = ((await presence.deviceMenu()) ?? []).filter((m) => m.kind !== "separator").map((m) => m.label);
+            check("the picker lists the Mac's emulators after its simulators, the running one marked", menu.indexOf("Android") > menu.indexOf("iPhone 17") && menu.includes("Selftest Phone  running") && menu.at(-1) === "Set up devices…", menu.join(" | "));
+            await presence.pickDevice(ID);
+            check("an emulator chosen is shown in the panel by the serial adb gave, and none is started that runs already",
+              panel.device === ID && emuStarted.at(-1) === `${ID} ${SERIAL}` && booted.length === 0, `${String(panel.device)} ${emuStarted.join()} ${booted.join()}`);
+            consentAnswer = false;
+            const asks = consentAsks.length;
+            const a0 = adb.length;
+            await presence.openInSimulator("carol", "fresh", 8081);
+            const local = h.getRelay().list().find((f) => f.owner === "carol" && f.remote === 8081)?.local ?? 0;
+            const ran = adb.slice(a0);
+            check("a press on the emulator asks no question, maps the forward's port into it and opens the address in Expo Go there",
+              consentAsks.length === asks && local > 0 && ran.includes(`adb -s ${SERIAL} reverse tcp:${local} tcp:${local}`) && ran.includes(`adb -s ${SERIAL} shell am start -a android.intent.action.VIEW -d exp://127.0.0.1:${local} host.exp.exponent`),
+              `${consentAsks.slice(asks).join()} ${local} ${ran.join(" | ")}`);
+            check("  and the panel shows the app on that emulator", panel.device === ID && panel.context?.name === "fresh" && emuStarted.at(-1) === `${ID} ${SERIAL}`, `${String(panel.device)} ${panel.context?.name}`);
+            check("  and nothing was put in: Expo Go there is the SDK's", !ran.some((c) => c.includes(" install ")), ran.join(" | "));
+            consentAnswer = true;
+            haveSdk = false;
+            await presence.openInSimulator("carol", "fresh", 8081);
+            await until("Android's steps", () => panel.status.setup?.view === "android");
+            check("with no Android SDK, a press on the emulator shows Android's steps", panel.status.setup?.view === "android");
+            // The panel's device back to a simulator, as the checks after these left it.
+            haveSdk = true;
+            await presence.toggleDevPanel();
+            if (!panel.open) await presence.toggleDevPanel();
+            await presence.deviceMenu();
+            await presence.pickDevice(SIM);
+            check("a simulator chosen after the emulator is shown", panel.device === SIM, String(panel.device));
+            await presence.toggleDevPanel();
+          } finally {
+            panel.emu = realEmu;
+            mac.disk = realDisk;
+            android.deps = noAndroid;
+            android.expo = { sdk: async () => null, install: async () => ({ why: "the self-test installs nothing" }) };
+            await h.getRelay().stopAll();
+          }
+          check("  and the panel is closed", !panel.open);
+        }
         // 4g'. The Browser tab (0.7.0): a workspace's web page through its forward, at a phone's, a tablet's and a desktop's size, with
         // Reload and DevTools. It is a stranger: in a session of its own workspace's, kept in memory, with no bridge; it reaches that
         // workspace's forwards alone, its frames and its navigation held to them, every permission and download refused. Leaving the

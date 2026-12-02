@@ -15,6 +15,8 @@ import { parseNow, type NowModel } from "./now";
 import type { RelayManager } from "../relay/manager";
 import { describe, expoHint, METRO_PORTS, pickerGroups, runtimeLabel } from "../sim/decide";
 import { listDevices, OnePress, openInSimulator, quitExpoGo, readyDevice, simulator } from "../sim/run";
+import { avdId, avdOf, describeAndroid, pickerEmulators, type Emulator } from "../sim/android";
+import { android, listEmulators, openOnEmulator, readyEmulator } from "../sim/android-run";
 import { upstreamName } from "../relay/rules";
 import { workspaceKey, type DeviceMemory } from "../sim/remember";
 import type { PanelContext, Tab } from "../sim/panel";
@@ -25,8 +27,9 @@ import { admitOffers, freshPortMemory, metroOffers, wsKey, type Offer, type Port
 
 /** What the presence asks of the dev panel (src/sim/panel.ts). */
 export interface PanelDeps {
-  /** Shows the panel for a device and a workspace's app, or no app (null), the window with it. */
-  show(udid: string, name: string, ctx: PanelContext | null): Promise<void>;
+  /** Shows the panel for a device and a workspace's app, or no app (null), the window with it: a simulator by its UUID, or an
+      emulator by its `avd:<name>` and the serial adb listed it by (0.10.0). */
+  show(udid: string, name: string, ctx: PanelContext | null, serial?: string): Promise<void>;
   close(): Promise<void>;
   isOpen(): boolean;
   /** Opens the panel at once, if it is closed, saying what is under way with its loading state (the device's name, if known). */
@@ -96,6 +99,10 @@ export interface Deps {
     each workspace, before anything of it is started, and kept (src/sim/remember.ts). main sets `ask` to its dialog; until it does, the
     answer is no. The self-test replaces it with a recorder. */
 export const consent = { ask: async (_owner: string, _name: string): Promise<boolean> => false };
+
+/** How the picker keys a device: a simulator's UUID in upper case (simctl's case varies), an emulator's id as it is (AVD names are
+    case-sensitive). */
+const choiceKey = (id: string): string => (avdOf(id) !== null ? id : id.toUpperCase());
 
 /** How a notification is shown. The self-test replaces it with a recorder, and nothing else does. */
 export const sink = {
@@ -329,9 +336,16 @@ export class Presence {
         else say("Could not open the port", why);
         return;
       }
-      // Its code runs on this Mac there, as the person, and can read their files: asked once for each workspace, before any of it
-      // starts, the forward included. Not now opens nothing and says nothing; the next press asks again.
-      if (!this.d.memory.isAllowed(owner, name)) {
+      // The device asked for; else the one the panel shows, where the app is looked at; else the one last used for this workspace.
+      const shown = panel?.device() ?? null;
+      const remembered = this.d.memory.get(owner, name);
+      const preferred = udid ?? shown?.udid ?? remembered?.udid ?? null;
+      const deviceName = udid !== null ? this.choices.get(choiceKey(udid)) ?? null : shown?.name ?? remembered?.name ?? null;
+      // An Android emulator (0.10.0), only ever chosen in the panel's picker: a virtual machine, which reaches none of the Mac's files.
+      const emulator = panel ? avdOf(preferred) : null;
+      // In the iOS Simulator its code runs on this Mac, as the person, and can read their files: asked once for each workspace, before
+      // any of it starts, the forward included. Not now opens nothing and says nothing; the next press asks again.
+      if (emulator === null && !this.d.memory.isAllowed(owner, name)) {
         const forgets = this.forgets;
         // Open after a Forget pressed while the question was open is not kept, and opens nothing: the later word wins.
         if (!(await consent.ask(owner, name)) || this.forgets !== forgets) return;
@@ -349,11 +363,6 @@ export class Presence {
         if (panel.here() !== room) this.d.openRoute(route);
         panel.belongTo(room);
       }
-      // The device asked for; else the one the panel shows, where the app is looked at; else the one last used for this workspace.
-      const shown = panel?.device() ?? null;
-      const remembered = this.d.memory.get(owner, name);
-      const preferred = udid ?? shown?.udid ?? remembered?.udid ?? null;
-      const deviceName = udid !== null ? this.choices.get(udid.toUpperCase()) ?? null : shown?.name ?? remembered?.name ?? null;
       panel?.loading(clean(`Opening ${name}'s app${deviceName ? ` on ${deviceName}` : ""}…`, 120), deviceName);
       const f = await this.d.relay.tryStart(owner, name, port);
       this.render();
@@ -362,6 +371,7 @@ export class Presence {
         else say("Could not open the port", `${name}'s ${port}: ${f.why}`);
         return;
       }
+      if (panel && emulator !== null) { await this.openOnAndroid(owner, name, port, f.info.local, emulator, deviceName, panel, say); return; }
       // Expo Go is put in where the device has none for the project's SDK (0.9.0), the panel saying how it goes.
       const outcome = await openInSimulator(f.info.local, simulator.run, { window: !panel, udid: preferred, expo: simulator.expo, said: (t) => panel?.loading(clean(t, 120), deviceName) });
       // No Xcode, or no iPhone: the panel shows what is missing, step by step, rather than a line.
@@ -382,26 +392,83 @@ export class Presence {
     });
   }
 
-  /** The dev panel's device picker: this Mac's simulators, from simctl's own list read here (no device is named by the bar or any
-      page), the running ones first and the one shown ticked. Null while the panel is closed, or when Xcode could not be asked,
-      which the bar then says. */
+  /** An Android press (0.10.0), within the simulator press: the emulator ready, its localhost the forward's, Expo Go put in where it
+      has none for the project's SDK, the app opened and shown in the panel. No SDK or no emulator shows Android's steps. */
+  private async openOnAndroid(owner: string, name: string, port: number, local: number, avd: string, deviceName: string | null, panel: PanelDeps, say: (title: string, body: string) => void): Promise<void> {
+    const outcome = await openOnEmulator(local, android.deps, { avd, expo: android.expo, said: (t) => panel.loading(clean(t, 120), deviceName) });
+    if (outcome.kind === "no-sdk" || outcome.kind === "no-emulator") { panel.setup("android"); return; }
+    if (outcome.kind === "opened") {
+      const id = avdId(outcome.avd);
+      if (id !== null) {
+        const seen = { udid: id, name: clean(outcome.name, 60) || "Android emulator" };
+        this.d.memory.set(owner, name, seen);
+        this.d.memory.setPanel(seen);
+        await panel.show(id, seen.name, { owner, name, remote: port }, outcome.serial);
+      }
+      if (!this.hinted) { this.hinted = true; const h = expoHint(); say(h.title, h.body); }
+      return;
+    }
+    const words = describeAndroid(outcome);
+    panel.say(clean(`${words.title}. ${words.body}`, 200));
+  }
+
+  /** An emulator alone, with no app: started if it must be (with no window; the panel shows it) and shown. Within the simulator press. */
+  private async showEmulator(panel: PanelDeps, avd: string | null): Promise<void> {
+    const r = await readyEmulator(android.deps, avd);
+    if (r.kind === "no-sdk" || r.kind === "no-emulator") { panel.setup("android"); return; }
+    if (r.kind !== "ready") { const w = describeAndroid(r.kind === "boot-failed" ? r : { kind: "failed" }); panel.say(clean(`${w.title}. ${w.body}`, 200)); return; }
+    if (avd !== null && r.emulator.avd !== avd) { panel.say("That emulator is no longer on this Mac."); return; }
+    const id = avdId(r.emulator.avd);
+    if (id === null) return;
+    const seen = { udid: id, name: clean(r.emulator.name, 60) || "Android emulator" };
+    this.d.memory.setPanel(seen);
+    await panel.show(id, seen.name, null, r.emulator.serial);
+  }
+
+  /** This Mac's Android emulators for the picker, or null where Android's SDK is not here or would not list them. */
+  private async androidList(): Promise<Emulator[] | null> {
+    const sdk = await android.deps.sdk().catch(() => null);
+    return sdk === null ? null : await listEmulators(android.deps.run, sdk).catch(() => null);
+  }
+
+  /** The dev panel's device picker: this Mac's simulators, from simctl's own list read here, then its Android emulators, from the
+      SDK's own (0.10.0) (no device is named by the bar or any page), the running ones first in each and the one shown ticked. Null
+      while the panel is closed, or when neither Xcode nor Android's SDK could be asked: Set up a device then shows, or the bar says why. */
   async deviceMenu(): Promise<MenuItem[] | null> {
     if (!this.d.panel?.isOpen()) return null;
-    const listed = await listDevices(simulator.run);
-    if (listed.kind === "no-xcode") { this.d.panel.setup("cards"); return null; }
-    if (listed.kind !== "ok") { this.d.panel.say(`${describe({ kind: listed.kind }).title}.`); return null; }
-    const current = this.d.panel.device()?.udid.toUpperCase() ?? null;
-    this.choices = new Map(listed.devices.map((d) => [d.udid.toUpperCase(), clean(d.name, 60) || "Simulator"]));
+    const [listed, emus] = await Promise.all([listDevices(simulator.run), this.androidList()]);
+    if (listed.kind !== "ok" && emus === null) {
+      if (listed.kind === "no-xcode") this.d.panel.setup("cards");
+      else this.d.panel.say(`${describe({ kind: listed.kind }).title}.`);
+      return null;
+    }
+    const shownId = this.d.panel.device()?.udid ?? null;
+    const current = shownId === null ? null : choiceKey(shownId);
+    this.choices = new Map();
     const items: MenuItem[] = [];
-    for (const g of pickerGroups(listed.devices)) {
-      if (items.length > 0) items.push({ label: "", kind: "separator" });
-      items.push({ label: g.title, enabled: false });
-      for (const d of g.devices) {
-        const label = this.choices.get(d.udid.toUpperCase()) ?? "Simulator";
-        items.push({ label: g.title === "Running" ? `${label}  ${runtimeLabel(d.runtime)}` : label, kind: "checkbox", checked: d.udid.toUpperCase() === current, action: { type: "device", udid: d.udid } });
+    if (listed.kind === "ok") {
+      for (const d of listed.devices) this.choices.set(choiceKey(d.udid), clean(d.name, 60) || "Simulator");
+      for (const g of pickerGroups(listed.devices)) {
+        if (items.length > 0) items.push({ label: "", kind: "separator" });
+        items.push({ label: g.title, enabled: false });
+        for (const d of g.devices) {
+          const label = this.choices.get(choiceKey(d.udid)) ?? "Simulator";
+          items.push({ label: g.title === "Running" ? `${label}  ${runtimeLabel(d.runtime)}` : label, kind: "checkbox", checked: choiceKey(d.udid) === current, action: { type: "device", udid: d.udid } });
+        }
       }
     }
-    if (items.length === 0) items.push({ label: "No simulators yet", enabled: false });
+    if (emus !== null && emus.length > 0) {
+      if (items.length > 0) items.push({ label: "", kind: "separator" });
+      items.push({ label: "Android", enabled: false });
+      for (const e of pickerEmulators(emus)) {
+        const id = avdId(e.avd);
+        if (id === null) continue;
+        const label = clean(e.name, 60) || "Android emulator";
+        this.choices.set(choiceKey(id), label);
+        items.push({ label: e.serial !== null ? `${label}  running` : label, kind: "checkbox", checked: choiceKey(id) === current, action: { type: "device", udid: id } });
+      }
+    }
+    if (items.length === 0) items.push({ label: "No simulators or emulators yet", enabled: false });
     // Set up a device (0.9.0): what each platform still needs, and the commands for it.
     items.push({ label: "", kind: "separator" }, { label: "Set up devices…", action: { type: "setup" } });
     return items;
@@ -417,13 +484,15 @@ export class Presence {
   /** A device chosen in the picker: one the last picker listed, for the workspace and app the panel shows, or nothing. */
   async pickDevice(udid: string): Promise<void> {
     const panel = this.d.panel;
-    if (!panel?.isOpen() || !this.choices.has(udid.toUpperCase())) return;
+    if (!panel?.isOpen() || !this.choices.has(choiceKey(udid))) return;
     const ctx = panel.context();
     if (ctx) { await this.openInSimulator(ctx.owner, ctx.name, ctx.remote, udid); return; }
     // No app in the panel: the device alone, booted if it must be, and shown.
     await this.simPress.run(async () => {
-      const chosen = this.choices.get(udid.toUpperCase()) ?? null;
+      const chosen = this.choices.get(choiceKey(udid)) ?? null;
       panel.loading(`Starting ${chosen ?? "that device"}…`, chosen);
+      const avd = avdOf(udid);
+      if (avd !== null) { await this.showEmulator(panel, avd); return; }
       const r = await readyDevice(simulator.run, udid);
       if (r.kind === "no-xcode" || r.kind === "no-iphone") { panel.setup(r.kind === "no-iphone" ? "ios" : "cards"); return; }
       if (r.kind !== "ready") { panel.say(`${describe({ kind: r.kind }).title}.`); return; }
@@ -454,6 +523,9 @@ export class Presence {
   private async startDevice(panel: PanelDeps): Promise<void> {
     const last = this.d.memory.getPanel();
     panel.loading(`Starting ${last?.name ?? "a simulator"}…`, last?.name ?? null);
+    // The panel last showed an emulator (0.10.0): that one again.
+    const lastAvd = avdOf(last?.udid);
+    if (lastAvd !== null) { await this.showEmulator(panel, lastAvd); return; }
     const r = await readyDevice(simulator.run, last?.udid ?? null);
     if (r.kind === "no-xcode" || r.kind === "no-iphone") { panel.setup(r.kind === "no-iphone" ? "ios" : "cards"); return; }
     if (r.kind !== "ready") { const words = describe({ kind: r.kind }); panel.say(clean(`${words.title}. ${words.body}`, 200)); return; }

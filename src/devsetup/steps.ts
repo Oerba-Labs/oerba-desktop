@@ -150,7 +150,7 @@ export function androidSteps(f: Facts["android"]): Step[] {
     { id: "emulator", title: "An emulator", detail: avdmanager ? "A Pixel for the app to run on:" : "In Android Studio: Device Manager, then +, then a Pixel.", who: "either", command: avdmanager ? `${avdmanager} create avd -n ${AVD_NAME} -d pixel_9 -k "${imagePackage(api)}"` : null, open: avdmanager ? null : "android-studio", openLabel: "Open Android Studio", ticks: "Ticks when an emulator is listed." },
   ];
   const done = [f.studio, sdk !== null && f.tools && f.licences, f.image, f.avd];
-  return [...withStatus(steps, done), oerbaStep("android-expo-go", "Expo Go in the emulator", "Put in by Oerba once the dev panel runs Android apps, in a later version: the build for the app's Expo SDK, checked before it goes in.")];
+  return [...withStatus(steps, done), oerbaStep("android-expo-go", "Expo Go in the emulator", "Put in by Oerba the first time you open an app, the build for its Expo SDK, checked before it goes in.")];
 }
 
 function withStatus(steps: Omit<Step, "status">[], done: boolean[]): Step[] {

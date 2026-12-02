@@ -26,9 +26,11 @@ files:
 # loads its libraries by path. Its binaries are signed with the app's identity like every other in the bundle. It is staged one
 # folder down (build/resources/serve-sim/node_modules) because electron-builder always drops a node_modules at the root of what it
 # copies. serve-sim is a devDependency, so that electron-builder does not also pack it into app.asar as one of the app's modules.
+# The Android dev panel's helper (0.10.0) is beside it, at Contents/Resources/serve-emu (scripts/stage-serve-emu.mjs says what it holds):
+# it is run by a utility process from a file, and holds no binary for the Mac.
 extraResources:
   - from: build/resources
-    filter: ["serve-sim/**/*"]
+    filter: ["serve-sim/**/*", "serve-emu/**/*"]
 
 mac:
   category: public.app-category.developer-tools

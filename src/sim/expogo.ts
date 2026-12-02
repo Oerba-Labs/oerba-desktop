@@ -1,4 +1,4 @@
-/* Expo Go put into a simulator by Oerba (0.9.0; the owner's decision of 1 Dec 2026). On a laptop Expo's own command puts the right
+/* Expo Go put into a simulator by Oerba (0.9.0; the owner's decision of 1 Dec 2026), and into an Android emulator since 0.10.0. On a laptop Expo's own command puts the right
    Expo Go in at the first open, but here that command runs in the workspace, so nothing on the Mac would; by hand it is Expo's
    simulator build for the exact SDK, found, unpacked and installed, and again at every SDK upgrade.
 
@@ -62,7 +62,7 @@ export type ExpoPlan =
   | { kind: "unknown-sdk"; sdk: number }
   | { kind: "missing" };
 
-export function planExpoGo(installed: string | "unknown" | null, sdkRead: number | null, builds: Readonly<Record<number, { ios: Build }>> = EXPO_GO_BUILDS): ExpoPlan {
+export function planExpoGo(installed: string | "unknown" | null, sdkRead: number | null, builds: Readonly<Record<number, { ios: Build; android?: Build }>> = EXPO_GO_BUILDS, platform: "ios" | "android" = "ios"): ExpoPlan {
   const have = installed === null ? null : installed === "unknown" ? "unknown" : parseVersion(installed);
   // Only a whole number is an SDK; anything else is as if none was read.
   const sdk = typeof sdkRead === "number" && Number.isInteger(sdkRead) && sdkRead > 0 ? sdkRead : null;
@@ -71,8 +71,9 @@ export function planExpoGo(installed: string | "unknown" | null, sdkRead: number
   // replaced on a guess.
   if (have === "unknown" || (have !== null && have[0] === sdk)) return { kind: "open" };
   const entry = Object.prototype.hasOwnProperty.call(builds, sdk) ? builds[sdk] : undefined;
-  if (!entry) return { kind: "unknown-sdk", sdk };
-  return { kind: "install", sdk, build: entry.ios, replacing: have !== null };
+  const build = entry ? (platform === "android" ? entry.android : entry.ios) : undefined;
+  if (!build) return { kind: "unknown-sdk", sdk };
+  return { kind: "install", sdk, build, replacing: have !== null };
 }
 
 /** The path `simctl get_app_container <udid> host.exp.Exponent` printed, if it is an app inside that device's own folder under the
@@ -85,8 +86,11 @@ export function appContainer(stdout: string, home: string, udid: string): string
   return rest.slice(0, udid.length).toUpperCase() === udid.toUpperCase() && rest[udid.length] === "/" ? p : null;
 }
 
-/** The name a build is kept by in the app's folder, from its version alone. */
-export const keptName = (b: Build): string => `Expo-Go-${b.version}.tar.gz`;
+/** Whether a build is Android's, an APK, rather than the iOS Simulator's archive. */
+export const isApk = (b: Build): boolean => b.url.endsWith(".apk");
+
+/** The name a build is kept by in the app's folder, from its version and kind alone: the iOS build and the APK are kept side by side. */
+export const keptName = (b: Build): string => `Expo-Go-${b.version}.${isApk(b) ? "apk" : "tar.gz"}`;
 
 /** A build is one of the carried ones: an https address at Expo's releases, a version of three numbers, a size and a 64-hex digest. */
 export function isCarried(b: Build): boolean {

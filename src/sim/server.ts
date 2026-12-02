@@ -20,7 +20,9 @@ const STOP_MS = 10_000;
 /** What is kept of serve-sim's output while it starts: enough for its start-up lines, and no more. */
 const KEEP = 64_000;
 
-export type Started = { origin: string; port: number; token: string; udid: string } | { why: string };
+/** A helper that started: its origin, port and token, the device it shows (`udid`: a simulator's UUID, or an emulator's `avd:<name>`),
+    and, for an emulator, the serial adb listed it by. */
+export type Started = { origin: string; port: number; token: string; udid: string; serial?: string } | { why: string };
 
 /** Where serve-sim's command is: the copy scripts/stage-serve-sim.mjs staged, in the app's Resources, outside app.asar, once packaged
     (its native addon, and the libraries it loads into the simulator, must be files the simulator can read), and beside the
@@ -43,7 +45,8 @@ function ready(port: number): Promise<boolean> {
 export interface SimServing {
   readonly running: Extract<Started, { origin: string }> | null;
   readonly alive: boolean;
-  start(udid: string): Promise<Started>;
+  /** Starts it for a device: a simulator's UUID, or an emulator's id with the serial it runs as (src/sim/emu-server.ts). */
+  start(udid: string, serial?: string): Promise<Started>;
   stop(): Promise<void>;
   /** Called when serve-sim stopped by itself after it had started (not by stop()): the panel then drops its preview. */
   onGone?: () => void;
