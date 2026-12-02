@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 
 /** The only words Oerba's page is told. */
-export const PLAY_WORDS = ["started", "failed", "asleep", "unknown", "no-moonlight", "not-paired"] as const;
+export const PLAY_WORDS = ["started", "failed", "asleep", "unknown", "no-moonlight", "not-paired", "unplayable"] as const;
 export type PlayWord = (typeof PLAY_WORDS)[number];
 
 export const MOONLIGHT_BUNDLE = "com.moonlight-stream.Moonlight";
@@ -57,17 +57,24 @@ export function usableTitle(title: unknown): title is string {
   return !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Co}\p{Cn}]/u.test(title);
 }
 
-/** What the row alone says: `asleep`, `unknown`, or the uuid and the title to go on with. */
-export function fromRow(row: GamesRow | null, game: string): { word: "asleep" | "unknown" } | { uuid: string; title: string } {
+/** A title Moonlight can be given: usable text that does not begin with a dash. `--` stops Moonlight's own parser, but Qt's framework
+    options (`-reverse`, `-testability`, `-qmljsdebugger=…`) are taken before it whatever comes first, so such a title is refused. */
+export const playableTitle = (title: unknown): title is string => usableTitle(title) && !title.startsWith("-");
+
+/** What the row alone says: `asleep`, `unknown`, `unplayable` (a title Moonlight cannot be given), or the uuid and the title to go on with. */
+export function fromRow(row: GamesRow | null, game: string): { word: "asleep" | "unknown" | "unplayable" } | { uuid: string; title: string } {
   if (row === null || !GAME.test(game)) return { word: "unknown" };
   if (row.state !== "awake" && row.state !== "playing") return { word: "asleep" };
   const app = row.apps.find((a) => a.id === Number(game));
-  if (app === undefined || row.uuid === null || !UUID.test(row.uuid) || !usableTitle(app.title)) return { word: "unknown" };
+  if (app === undefined || row.uuid === null || !UUID.test(row.uuid)) return { word: "unknown" };
+  if (!playableTitle(app.title)) return { word: "unplayable" };
   return { uuid: row.uuid, title: app.title };
 }
 
 /** The argument list after Moonlight's program: `stream` first, which is the action whatever the title says, and `--` before the
-    rest, so that Qt's parser reads a dash-led uuid or title as a word and not as an option. One element each, whatever they hold. */
+    rest, which stops Moonlight's own parser reading what follows as options. It does not stop Qt's framework options (`-reverse`,
+    `-testability`, `-qmljsdebugger=…`), which Qt takes before it whatever comes first: so a title that begins with a dash is never
+    given (`playableTitle`, the word `unplayable`). One element each, whatever they hold. */
 export const moonlightArgs = (uuid: string, title: string): string[] => ["stream", "--", uuid, title];
 
 // ---- Finding Moonlight

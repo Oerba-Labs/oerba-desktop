@@ -36,8 +36,12 @@ test("the row alone decides asleep and unknown", () => {
   assert.deepEqual(fromRow(row({ uuid: null }), "7"), { word: "unknown" });
   assert.deepEqual(fromRow(row({ uuid: "{" + UUID + "}" }), "7"), { word: "unknown" });
   assert.deepEqual(fromRow(row({ uuid: UUID + "0" }), "7"), { word: "unknown" });
-  assert.deepEqual(fromRow(row({ apps: [{ id: 7, title: "a\nb" }] }), "7"), { word: "unknown" });
-  assert.deepEqual(fromRow(row({ apps: [{ id: 7, title: "" }] }), "7"), { word: "unknown" });
+  assert.deepEqual(fromRow(row({ apps: [{ id: 7, title: "a\nb" }] }), "7"), { word: "unplayable" });
+  assert.deepEqual(fromRow(row({ apps: [{ id: 7, title: "" }] }), "7"), { word: "unplayable" });
+  for (const t of ["-reverse", "-qmljsdebugger=port:1,block", "--4K", "-v", "-"]) assert.deepEqual(fromRow(row({ apps: [{ id: 7, title: t }] }), "7"), { word: "unplayable" }, t);
+  for (const t of ["Half-Life", " -x", " --4K"]) assert.deepEqual(fromRow(row({ apps: [{ id: 7, title: t }] }), "7"), { uuid: UUID, title: t }, t);
+  assert.deepEqual(fromRow(row({ state: "asleep", apps: [{ id: 7, title: "-v" }] }), "7"), { word: "asleep" }, "asleep first");
+  assert.deepEqual(fromRow(row({ uuid: null, apps: [{ id: 7, title: "-v" }] }), "7"), { word: "unknown" }, "no uuid is unknown first");
   assert.deepEqual(fromRow(null, "7"), { word: "unknown" });
   assert.deepEqual(fromRow(row(), "x"), { word: "unknown" });
   assert.deepEqual(fromRow(row({ state: "asleep", uuid: null }), "7"), { word: "asleep" }, "asleep is said before the rest");
@@ -165,7 +169,7 @@ test("a real spawn: each title arrives as exactly one argument, no shell, and th
 
 function deps(over: Partial<PlayDeps> = {}, spawned: [string, string[]][] = []): PlayDeps {
   return {
-    readNow: async () => now({ state: "awake", uuid: UUID, apps: [{ id: 7, title: "Desktop" }, { id: 9, title: "--4K" }] }),
+    readNow: async () => now({ state: "awake", uuid: UUID, apps: [{ id: 7, title: "Desktop" }, { id: 9, title: "--4K" }, { id: 10, title: "-reverse" }, { id: 11, title: " -x" }] }),
     finder: { dirs: ["/x"], bundleId: async () => MOONLIGHT_BUNDLE, isFile: () => true },
     run: (async (_f: string, a: string[]) => ({ "hosts.size": "1", "hosts.1.uuid": UUID.toLowerCase(), "hosts.1.srvcert": CERT })[a[2]!] ?? null) as Run,
     spawn: async (f, a) => { spawned.push([f, a]); return true; },
@@ -180,8 +184,11 @@ test("a press: each word, and nothing started on any refusal", async () => {
   const go = async (over: Partial<PlayDeps>, game = "7"): Promise<string | null> => { s = []; return play(game, deps(over, s)); };
   assert.equal(await go({}), "started");
   assert.deepEqual(s, [["/x/Moonlight.app/Contents/MacOS/Moonlight", ["stream", "--", UUID, "Desktop"]]]);
-  assert.equal(await go({}, "9"), "started");
-  assert.deepEqual(s[0]![1], ["stream", "--", UUID, "--4K"], "the row's title, a dash and all");
+  assert.equal(await go({}, "11"), "started");
+  assert.deepEqual(s[0]![1], ["stream", "--", UUID, " -x"], "the row's title, a space and then a dash");
+  assert.equal(await go({}, "9"), "unplayable");
+  assert.equal(await go({}, "10"), "unplayable");
+  assert.deepEqual(s, [], "nothing spawned for a dash-led title");
   assert.equal(await go({ readNow: async () => now({ state: "asleep", uuid: null, apps: null }) }), "asleep");
   assert.equal(await go({ readNow: async () => null }), "unknown", "no answer from the platform");
   assert.equal(await go({ readNow: async () => ({ machines: {} }) }), "unknown");
@@ -199,7 +206,7 @@ test("a second press inside ten seconds starts nothing and is told nothing; a re
   const pace = new PlayPace();
   assert.equal(await play("7", deps({ pace, now: () => 1000 }, s)), "started");
   assert.equal(await play("7", deps({ pace, now: () => 5000 }, s)), null);
-  assert.equal(await play("9", deps({ pace, now: () => 5000 }, s)), null);
+  assert.equal(await play("11", deps({ pace, now: () => 5000 }, s)), null);
   assert.equal(s.length, 1);
   assert.equal(await play("8", deps({ pace, now: () => 5000 }, s)), "unknown", "a refusal is still answered");
   assert.equal(await play("7", deps({ pace, now: () => 11_000 }, s)), "started");
