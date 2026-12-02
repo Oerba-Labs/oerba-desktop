@@ -18,7 +18,12 @@ export const external = { open: (url: string): void => { void shell.openExternal
 export const browserLinks = { hold: (_wc: WebContents, _url: string): void => undefined };
 /** What Oerba's own page asked of the app by its own scheme (src/policy/desktoplink.ts), once the gate let it: main sets
     `devPanel`. `key` is this run's, which main gives to Oerba's own top frame alone, and which an ask must carry. */
-export const desktop = { devPanel: (_workspace: DesktopAsk["workspace"]): void => undefined, key: newDesktopKey() };
+export const desktop = {
+  devPanel: (_workspace: Extract<DesktopAsk, { action: "dev-panel" }>["workspace"]): void => undefined,
+  /** Play (0.8.0): the game's id, its digits; main decides and answers (src/play/play.ts). */
+  play: (_game: string): void => undefined,
+  key: newDesktopKey(),
+};
 
 const sameKey = (a: string, b: string): boolean => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const gates = new Map<number, LinkOutGate>();
@@ -118,8 +123,9 @@ export function installHardening(policy: NavPolicy): void {
         if (ask === "refused" || roleOf(wc) !== "oerba") { refusals.push("desktop:refused"); return { action: "deny" }; }
         if (!sameKey(ask.key, desktop.key)) { refusals.push("desktop:key"); return { action: "deny" }; }
         const verdict = gateOf(wc).decide(isOerbaTop(wc, wc.focusedFrame, policy), Date.now());
-        if (verdict === "open") desktop.devPanel(ask.workspace);
-        else refusals.push(`desktop:${verdict}`);
+        if (verdict !== "open") refusals.push(`desktop:${verdict}`);
+        else if (ask.action === "play") desktop.play(ask.game);
+        else desktop.devPanel(ask.workspace);
         return { action: "deny" };
       }
       const d = openDecision(url);

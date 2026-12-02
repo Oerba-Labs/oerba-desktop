@@ -70,6 +70,8 @@ export async function runSelftest(h: Hooks): Promise<void> {
   // simulator of this Mac's. The presence's own entry point is checked with stand-ins, in 4g.
   const desktopAsks: unknown[] = [];
   desktop.devPanel = (workspace) => { desktopAsks.push(workspace); };
+  const playAsks: string[] = [];
+  desktop.play = (game) => { playAsks.push(game); };
   // The person's answer before a workspace's code first runs in the simulator: recorded, and Open unless a check says otherwise.
   const consentAsks: string[] = [];
   let consentAnswer = true;
@@ -897,7 +899,14 @@ export async function runSelftest(h: Hooks): Promise<void> {
       await click("devpanel");
       check("a press on Oerba's Dev Panel button asked the app, naming the workspace, and opened nothing in the browser", JSON.stringify(desktopAsks) === JSON.stringify([{ owner: "alice", name: "demo" }]) && opened.length === 2, JSON.stringify(desktopAsks));
       check("Oerba's top frame was given the app's key when it loaded", await oerba.webContents.executeJavaScript("window.__key") === desktop.key);
+      // Play (0.8.0): a press on Oerba's Play button asks the app for that game's number alone, which the page never gave a title for.
+      await click("play");
+      check("a press on Oerba's Play button asked the app for the game's number, and nothing else", JSON.stringify(playAsks) === JSON.stringify(["7"]) && desktopAsks.length === 1, JSON.stringify(playAsks));
       await sleep(2200);
+      await oerba.webContents.executeJavaScript("window.open('oerba-desktop:play?game=7&key=' + window.__key)");
+      await oerba.webContents.executeJavaScript("window.open('oerba-desktop:play?game=7&title=x&key=' + window.__key)");
+      await sleep(300);
+      check("a Play ask with no press, and one with a title in it, started nothing", playAsks.length === 1, JSON.stringify(playAsks));
       await oerba.webContents.executeJavaScript("window.open('oerba-desktop:dev-panel?key=' + window.__key)");
       await oerba.webContents.executeJavaScript("window.open('oerba-desktop:dev-panel?workspace=..%2Fx&key=' + window.__key)");
       await sleep(300);

@@ -57,3 +57,35 @@ test("a key is 128 random bits, as hex, a new one each time", () => {
   assert.match(a, /^[0-9a-f]{32}$/);
   assert.notEqual(a, newDesktopKey());
 });
+
+test("the second ask, play: a game of one to twelve digits and the key, and nothing else of its shape", () => {
+  const play = (q: string): string => `oerba-desktop:play?${q}`;
+  assert.deepEqual(desktopLink(play(`game=7&key=${K}`)), { action: "play", game: "7", key: K });
+  assert.deepEqual(desktopLink(play(`key=${K}&game=123456789012`)), { action: "play", game: "123456789012", key: K });
+  assert.deepEqual(desktopLink(play(`game=007&key=${K}`)), { action: "play", game: "007", key: K });
+  for (const url of [
+    "oerba-desktop:play",
+    play(`key=${K}`),                                   // no game
+    play("game=7"),                                      // no key
+    play(`game=&key=${K}`),
+    play(`game=1234567890123&key=${K}`),                 // thirteen digits
+    play(`game=7a&key=${K}`),
+    play(`game=-7&key=${K}`),
+    play(`game=%2B7&key=${K}`),
+    play(`game=7.5&key=${K}`),
+    play(`game=%E0%A5%A7&key=${K}`),                     // a Devanagari digit
+    play(`game=7%0A&key=${K}`),
+    play(`game=7&game=8&key=${K}`),
+    play(`game=7&key=${K}&key=${K}`),
+    play(`game=7&key=${K}&title=x`),                     // a title is never the page's
+    play(`game=7&key=${K}&workspace=alice%2Fdemo`),
+    play(`game=7&key=${K.toUpperCase()}`),
+    play(`game=7&key=${K}0`),
+    `oerba-desktop://play?game=7&key=${K}`,
+    `oerba-desktop://host/play?game=7&key=${K}`,
+    `oerba-desktop:play/x?game=7&key=${K}`,
+    `oerba-desktop:Play?game=7&key=${K}`,
+    `oerba-desktop:play?game=7&key=${K}#x`,
+    `oerba-desktop://user@play?game=7&key=${K}`,
+  ]) assert.equal(desktopLink(url), "refused", url);
+});

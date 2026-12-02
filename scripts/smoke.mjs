@@ -30,11 +30,12 @@ const oerba = createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>gate</title>
 <p><a id="blank" target="_blank" href="https://example.invalid/click-blank">new window</a></p>
 <p><a id="same" href="https://example.invalid/click-same">same frame</a></p>
-<p><button id="devpanel" type="button">Dev Panel</button></p>
+<p><button id="devpanel" type="button">Dev Panel</button> <button id="play" type="button">Play</button></p>
 <iframe src="/sub" width="200" height="60"></iframe>
 <script>document.addEventListener("keydown", (e) => { if (e.metaKey && e.key === "k") window.__k = (window.__k || 0) + 1; });
 window.addEventListener("oerba-desktop", (e) => { window.__key = e.detail.key; });
-document.getElementById("devpanel").addEventListener("click", () => window.open("oerba-desktop:dev-panel?workspace=alice%2Fdemo&key=" + window.__key));</script>`);
+document.getElementById("devpanel").addEventListener("click", () => window.open("oerba-desktop:dev-panel?workspace=alice%2Fdemo&key=" + window.__key));
+document.getElementById("play").addEventListener("click", () => window.open("oerba-desktop:play?game=7&key=" + window.__key));</script>`);
     return;
   }
   if (req.url === "/sub") {

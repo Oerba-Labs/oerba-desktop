@@ -7,7 +7,8 @@
    (below), where a frame of another origin cannot read it. An ask must carry it, and is then taken only just after a press, under the
    link-out gate's rules (src/shell/hardening.ts). Pure: no Electron.
 
-   One thing may be asked: `oerba-desktop:dev-panel`, the dev panel opened or closed, as the menus' Dev Panel does, with at most a
+   Two things may be asked. The second (0.8.0) is `oerba-desktop:play?game=<1 to 12 digits>&key=<the key>`, nothing else: Play, which the
+   main process decides from its own read of the platform (src/play/play.ts). The first: `oerba-desktop:dev-panel`, the dev panel opened or closed, as the menus' Dev Panel does, with at most a
    workspace named, `workspace=<owner>/<name>` in On-Demand's own name pattern, whose app is opened in it when its Metro is running
    (the main process checks it is one of the person's own running workspaces); and `key=<the key>`, always. Anything else of the
    scheme is refused. */
@@ -20,9 +21,12 @@ export const DESKTOP_SCHEME = "oerba-desktop:";
 /** The token the app adds to Oerba's view's User-Agent, by which Oerba's page knows to draw the Dev Panel button. */
 export const desktopToken = (version: string): string => `OerbaDesktop/${version}`;
 
-export interface DesktopAsk { action: "dev-panel"; workspace: { owner: string; name: string } | null; key: string }
+export type DesktopAsk =
+  | { action: "dev-panel"; workspace: { owner: string; name: string } | null; key: string }
+  | { action: "play"; game: string; key: string };
 
 const KEY = /^[0-9a-f]{32}$/;
+const GAME = /^[0-9]{1,12}(?![\s\S])/;
 
 /** A new key, for one run of the app: 128 random bits, as hex. */
 export const newDesktopKey = (): string => randomBytes(16).toString("hex");
@@ -34,8 +38,13 @@ export function desktopLink(url: string): DesktopAsk | "refused" | null {
   if (url.length > 200) return "refused";
   let u: URL;
   try { u = new URL(url); } catch { return "refused"; }
-  if (u.protocol !== DESKTOP_SCHEME || u.pathname !== "dev-panel" || u.hash !== "" || u.username !== "" || u.password !== "" || u.host !== "") return "refused";
+  if (u.protocol !== DESKTOP_SCHEME || (u.pathname !== "dev-panel" && u.pathname !== "play") || u.hash !== "" || u.username !== "" || u.password !== "" || u.host !== "") return "refused";
   const names = [...u.searchParams.keys()];
+  if (u.pathname === "play") {
+    if (names.length !== 2 || names.some((n) => n !== "key" && n !== "game") || new Set(names).size !== 2) return "refused";
+    const k = u.searchParams.get("key") ?? "", game = u.searchParams.get("game") ?? "";
+    return KEY.test(k) && GAME.test(game) ? { action: "play", game, key: k } : "refused";
+  }
   if (names.some((n) => n !== "key" && n !== "workspace") || new Set(names).size !== names.length) return "refused";
   const key = u.searchParams.get("key") ?? "";
   if (!KEY.test(key)) return "refused";

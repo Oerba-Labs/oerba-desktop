@@ -26,6 +26,8 @@ import { RelayManager } from "./relay/manager";
 import { loopbackUpstream, ONDEMAND } from "./relay/rules";
 import { desktop, external, installHardening, setRole } from "./shell/hardening";
 import { desktopToken, devPanelStateJs } from "./policy/desktoplink";
+import { play, PlayPace, playEventJs, realFinder, realRun, realSpawn } from "./play/play";
+import { getJsonObject } from "./present/fetch";
 import { SimPanel, type Tab } from "./sim/panel";
 import type { WebTarget } from "./sim/webview";
 import { DeviceMemory } from "./sim/remember";
@@ -310,6 +312,16 @@ app.whenReady().then(() => {
   installHardening(policy);
   // Oerba's own page asked, by the app's own scheme, just after a press (the window handler held it to that).
   desktop.devPanel = (workspace) => { void presence?.devPanelFrom(workspace); };
+  // Play (0.8.0): the same, then decided from a fresh read of the platform as the person (src/play/play.ts).
+  const playPace = new PlayPace();
+  desktop.play = (game) => {
+    void play(game, { readNow: () => getJsonObject(presentFetch, `${config.oerbaOrigin}/api/now`, 5000), finder: realFinder(), run: realRun, spawn: realSpawn, pace: playPace, now: Date.now })
+      .then((word) => {
+        const wc = oerbaView?.webContents;
+        if (word === null || !wc || wc.isDestroyed() || !isOerbaPage(wc.mainFrame.url, policy)) return;
+        return wc.mainFrame.executeJavaScript(playEventJs(word, game));
+      }).catch(() => undefined);
+  };
   // Before a workspace's code first runs in the iOS Simulator, where it can read the Mac's files: the window shown first, so that a
   // press from a notification never asks behind a hidden one. Not Now is the default and Escape's answer.
   consent.ask = async (owner, name) => {
