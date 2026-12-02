@@ -121,7 +121,9 @@ export async function openInSimulator(port: number, run: Runner, opts: { window:
     if (plan.kind === "unknown-sdk") return { kind: "expo-go-unknown-sdk", name, sdk: plan.sdk };
     if (plan.kind === "install") {
       const say = opts.said ?? (() => undefined);
-      say(`Putting Expo Go ${plan.sdk} into ${name}…`);
+      // A replace is said, with the version it replaces: one Expo Go runs one SDK, so the project's SDK is what decides.
+      const was = plan.replacing && typeof installed === "string" ? parseVersion(installed) : null;
+      say(was ? `Putting Expo Go ${plan.sdk} into ${name}, in place of Expo Go ${was.join(".")}…` : `Putting Expo Go ${plan.sdk} into ${name}…`);
       const done = await opts.expo.install(udid, plan.build, (pc) => say(`Downloading Expo Go ${plan.sdk} for ${name}… ${pc}%`));
       if (done !== true) return { kind: "expo-go-failed", name, why: done.why };
       say(`Opening the app in Expo Go ${plan.build.version}…`);

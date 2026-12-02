@@ -103,6 +103,11 @@ export const isDeviceName = (v: unknown): v is string => typeof v === "string" &
 export const isSdkPath = (v: unknown): v is string => typeof v === "string" && /^(?:~\/|\/)[A-Za-z0-9 ._/-]{1,300}(?![\s\S])/.test(v) && !v.split("/").includes("..");
 export const isApi = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 21 && v <= 99;
 
+/** The longest command the bar shows whole; every command here is shorter, whatever the Mac said (the steps' tests hold it). */
+export const COMMAND_MAX = 400;
+/** The longest SDK path put into a command: the emulator's, the longest, is then under COMMAND_MAX. */
+const SDK_IN_COMMAND = 200;
+
 /** The SDK's folder in a command: ~/… bare, so the shell makes it the home; an absolute one in single quotes when it has a space. */
 const sdkWord = (sdk: string): string => (sdk.includes(" ") ? (sdk.startsWith("~/") ? `~/'${sdk.slice(2)}'` : `'${sdk}'`) : sdk);
 
@@ -133,8 +138,9 @@ export function iosSteps(f: Facts["ios"]): Step[] {
 export function androidSteps(f: Facts["android"]): Step[] {
   const sdk = isSdkPath(f.sdk) ? f.sdk : null;
   const api = isApi(f.api) ? f.api : DEFAULT_API;
-  // The commands want the SDK's command-line tools; without them, Android Studio's Device Manager does both steps.
-  const tool = (name: string): string | null => (sdk !== null && f.cmdline ? `${sdkWord(`${sdk}/cmdline-tools/latest/bin/${name}`)}` : null);
+  // The commands want the SDK's command-line tools; without them, Android Studio's Device Manager does both steps. So does an SDK
+  // whose path is long enough that a command would not be shown whole (COMMAND_MAX): what is copied is always what was read.
+  const tool = (name: string): string | null => (sdk !== null && sdk.length <= SDK_IN_COMMAND && f.cmdline ? `${sdkWord(`${sdk}/cmdline-tools/latest/bin/${name}`)}` : null);
   const sdkmanager = tool("sdkmanager");
   const avdmanager = tool("avdmanager");
   const steps: Omit<Step, "status">[] = [

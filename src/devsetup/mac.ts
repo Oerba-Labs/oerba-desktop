@@ -24,6 +24,8 @@ export const mac: { disk: Disk; copy(text: string): void; open(target: OpenTarge
   open(target: OpenTarget): void {
     const link = Object.prototype.hasOwnProperty.call(SETUP_LINKS, target) ? SETUP_LINKS[target] : undefined;
     const bundle = Object.prototype.hasOwnProperty.call(SETUP_APPS, target) ? SETUP_APPS[target] : undefined;
+    // Straight to the system's opener, not through the link-out gate (external.open): the gate is for addresses a page named, held to a
+    // press and a rate; these are two constants of this file, chosen by a step's name, so there is nothing for it to judge.
     if (link) void shell.openExternal(link).catch(() => undefined);
     else if (bundle) void simulator.run("/usr/bin/open", ["-b", bundle], 15_000).catch(() => undefined);
   },

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentPrompt, androidSteps, iosSteps, isSdkPath, isSetupAction, platformView, promptCounts, STEP_IDS, type Facts } from "../src/devsetup/steps";
+import { agentPrompt, androidSteps, COMMAND_MAX, iosSteps, isSdkPath, isSetupAction, platformView, promptCounts, STEP_IDS, type Facts } from "../src/devsetup/steps";
 import { findSdk, parseRuntimes, probeAndroid, probeIos, type Disk, type ProbeDeps } from "../src/devsetup/probe";
 import { checkedWords, DevSetup, type SetupBar, type SetupHooks } from "../src/devsetup/controller";
 import type { Runner } from "../src/sim/run";
@@ -75,6 +75,22 @@ test("Android's commands name the SDK's own tools, and only with them; Homebrew'
   for (const sdk of ["/x/$(id)", "~/../../etc", "relative/sdk", "/x/`id`", "/x/a;b", "/x/\nb"]) {
     assert.equal(isSdkPath(sdk), false, sdk);
     assert.equal(androidSteps({ ...ANDROID_DONE, sdk, image: false }).find((s) => s.id === "image")?.command, null, sdk);
+  }
+});
+
+test("every command is shown whole: at the longest values the Mac may give, none is past what the bar shows", () => {
+  const long = `/Volumes/${"a b".repeat(66)}/sdk`;
+  assert.equal(isSdkPath(long), true);
+  const atMost = (sdk: string): number => Math.max(...[
+    ...iosSteps({ xcode: `Xcode${"x y".repeat(13)}.app`, ready: false, runtime: "com.apple.CoreSimulator.SimRuntime.iOS-999-999-999", iphone: false, iphoneType: { id: `com.apple.CoreSimulator.SimDeviceType.iPhone-${"9".repeat(40)}`, name: "i".repeat(40) } }),
+    ...androidSteps({ ...ANDROID_DONE, sdk, image: false, avd: false, api: 99 }),
+  ].map((st) => st.command?.length ?? 0));
+  // An SDK path of 200 characters is put into the commands, and they fit; a longer one is not, and Android Studio's way is shown.
+  assert.ok(atMost(long.slice(0, 200)) <= COMMAND_MAX, String(atMost(long.slice(0, 200))));
+  const over = androidSteps({ ...ANDROID_DONE, sdk: long, image: false, avd: false });
+  for (const id of ["image", "emulator"]) {
+    assert.equal(over.find((st) => st.id === id)?.command, null, id);
+    assert.equal(over.find((st) => st.id === id)?.open, "android-studio", id);
   }
 });
 

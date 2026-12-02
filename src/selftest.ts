@@ -860,8 +860,11 @@ export async function runSelftest(h: Hooks): Promise<void> {
         panel.setTab("browser", true);
         await sleep(300);
         const paused = ran.length;
+        // Its words are not taken while it is out of sight: the bar may send them, and nothing moves.
+        await bar.executeJavaScript("window.oerbaSimbar.act('setup-ios'); window.oerbaSimbar.act('copy:ios-platform'); 1");
         await sleep(5_600);
         check("out of sight, the checks paused", ran.length === paused, `${ran.length - paused} more`);
+        check("out of sight, its words do nothing", panel.status.setup?.view === "agent" && setupCopied.length === 1, `${panel.status.setup?.view} ${setupCopied.length}`);
         panel.setTab("device");
         await until("the checks resumed", () => ran.length > paused);
         check("back on Device, Set up a device is shown again, as it was left", panel.status.setup?.view === "agent");

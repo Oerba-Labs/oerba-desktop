@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { appContainer, EXPO_GO_BUILDS, isCarried, manifestSdk, parseVersion, planExpoGo, type Build } from "../src/sim/expogo";
-import { download, installIos, keptBuild, readSdk, type FetchBytes, type FetchManifest } from "../src/sim/expogo-get";
+import { copyChecked, download, installIos, readSdk, type FetchBytes, type FetchManifest } from "../src/sim/expogo-get";
 import { openInSimulator, type ExpoGoDeps, type Runner } from "../src/sim/run";
 
 const UDID = "265CBECB-2CF9-4E96-A149-C2CAEFC1AE27";
@@ -89,11 +89,19 @@ test("a download is kept only at the carried size and digest, and earlier versio
     assert.deepEqual(s.asked, [b.url]);
     assert.equal(seen.at(-1), 100);
     assert.deepEqual(readdirSync(dir).sort(), ["Expo-Go-58.0.7.tar.gz", "notes.txt"]);
-    assert.equal(await keptBuild(b, dir), path.join(dir, "Expo-Go-58.0.7.tar.gz"));
-    // Changed after it was kept: refused and removed.
-    writeFileSync(path.join(dir, "Expo-Go-58.0.7.tar.gz"), Buffer.concat([bytes.subarray(1), Buffer.from("x")]));
-    assert.equal(await keptBuild(b, dir), null);
-    assert.equal(existsSync(path.join(dir, "Expo-Go-58.0.7.tar.gz")), false);
+    // A copy is checked as it is made: the kept build's is good; one changed after it was kept is not, nor is a missing one.
+    const kept = path.join(dir, "Expo-Go-58.0.7.tar.gz");
+    assert.equal(await copyChecked(kept, path.join(dir, "copy-1"), b), true);
+    assert.deepEqual(readFileSync(path.join(dir, "copy-1")), bytes);
+    assert.equal(statSync(path.join(dir, "copy-1")).mode & 0o777, 0o600);
+    writeFileSync(kept, Buffer.concat([bytes.subarray(1), Buffer.from("x")]));
+    assert.equal(await copyChecked(kept, path.join(dir, "copy-2"), b), false);
+    writeFileSync(kept, Buffer.concat([bytes, Buffer.from("x")]));
+    assert.equal(await copyChecked(kept, path.join(dir, "copy-3"), b), false, "one byte more");
+    assert.equal(await copyChecked(path.join(dir, "none"), path.join(dir, "copy-4"), b), false);
+    // It never writes over a file that is there.
+    assert.equal(await copyChecked(path.join(dir, "copy-1"), path.join(dir, "notes.txt"), b), false);
+    assert.equal(readFileSync(path.join(dir, "notes.txt"), "utf8"), "the person's");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -119,6 +127,17 @@ test("a download of other bytes, more bytes, fewer bytes, or a refusal keeps not
   assert.deepEqual(s.asked, []);
 });
 
+test("a download that cannot be written is said, not thrown", async () => {
+  const dir = folder();
+  try {
+    const b = buildOf(bytes);
+    mkdirSync(path.join(dir, "Expo-Go-58.0.7.tar.gz.part"));
+    const got = await download(b, { dir, fetchFn: serving(bytes).fetchFn, run: noRun }, () => undefined);
+    assert.deepEqual(got, { why: "the download could not be written to this Mac's disk" });
+    assert.equal(existsSync(path.join(dir, "Expo-Go-58.0.7.tar.gz")), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("an install unpacks the checked build into a folder of its own, installs it into the one device, and removes the copy", async () => {
   const dir = folder();
   try {
@@ -128,16 +147,29 @@ test("an install unpacks the checked build into a folder of its own, installs it
     assert.equal(await installIos(UDID, b, { dir, fetchFn: serving(bytes).fetchFn, run }, () => undefined), true);
     assert.equal(calls.length, 2);
     const [tar, install] = calls as [string[], string[]];
-    assert.deepEqual(tar.slice(0, 3), ["/usr/bin/tar", "-xzf", path.join(dir, "Expo-Go-58.0.7.tar.gz")]);
+    const esc = dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    assert.deepEqual(tar.slice(0, 2), ["/usr/bin/tar", "-xzf"]);
+    assert.match(tar[2] ?? "", new RegExp(`^${esc}/unpack-[^/]+/build\\.tar\\.gz$`), "the copy checked as it was made is what is unpacked");
     assert.equal(tar[3], "-C");
-    assert.match(tar[4] ?? "", new RegExp(`^${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/unpack-[^/]+/Expo Go\\.app$`));
+    assert.match(tar[4] ?? "", new RegExp(`^${esc}/unpack-[^/]+/Expo Go\\.app$`));
+    assert.equal(path.dirname(tar[2] ?? ""), path.dirname(tar[4] ?? ""));
     assert.deepEqual(install.slice(0, 4), ["/usr/bin/xcrun", "simctl", "install", UDID]);
     assert.equal(install[4], tar[4]);
     assert.deepEqual(readdirSync(dir), ["Expo-Go-58.0.7.tar.gz"], "the unpacked copy is gone");
-    // The kept build is used the next time, and nothing is fetched.
+    // The kept build is used the next time, and nothing is fetched; a folder a crash left is removed, and nothing else.
+    mkdirSync(path.join(dir, "unpack-AbC123", "Expo Go.app"), { recursive: true });
+    writeFileSync(path.join(dir, "notes.txt"), "the person's");
     const again = serving(bytes);
     assert.equal(await installIos(UDID, b, { dir, fetchFn: again.fetchFn, run }, () => undefined), true);
     assert.deepEqual(again.asked, []);
+    assert.deepEqual(readdirSync(dir).sort(), ["Expo-Go-58.0.7.tar.gz", "notes.txt"]);
+    rmSync(path.join(dir, "notes.txt"));
+    // A kept build changed since it was kept is not used: it is fetched again, and the fresh copy is what goes in.
+    writeFileSync(path.join(dir, "Expo-Go-58.0.7.tar.gz"), "changed");
+    const fresh = serving(bytes);
+    assert.equal(await installIos(UDID, b, { dir, fetchFn: fresh.fetchFn, run }, () => undefined), true);
+    assert.deepEqual(fresh.asked, [b.url]);
+    assert.deepEqual(readFileSync(path.join(dir, "Expo-Go-58.0.7.tar.gz")), bytes);
     // A device that is not a UUID is refused before anything.
     assert.ok((await installIos("booted", b, { dir, fetchFn: again.fetchFn, run: noRun }, () => undefined)) !== true);
     // simctl refusing: said, and the copy still removed.
@@ -188,7 +220,8 @@ test("the sequence puts Expo Go in where it is missing or for another SDK, then 
     assert.equal(o.kind, "opened");
     assert.equal(o.kind === "opened" ? o.put : undefined, "58.0.7");
     assert.deepEqual(e.installs, [`${UDID} 58.0.7`], `replacing ${replacing}`);
-    assert.deepEqual(said, ["Putting Expo Go 58 into iPhone 18…", "Downloading Expo Go 58 for iPhone 18… 50%", "Opening the app in Expo Go 58.0.7…"]);
+    const putting = replacing ? "Putting Expo Go 58 into iPhone 18, in place of Expo Go 57.0.9…" : "Putting Expo Go 58 into iPhone 18…";
+    assert.deepEqual(said, [putting, "Downloading Expo Go 58 for iPhone 18… 50%", "Opening the app in Expo Go 58.0.7…"]);
     assert.ok(s.calls.indexOf(`/usr/bin/xcrun simctl openurl ${UDID} exp://127.0.0.1:8082`) > s.calls.findIndex((c) => c.includes("get_app_container")));
     if (installed) assert.ok(s.calls.includes(`/usr/bin/plutil -extract CFBundleShortVersionString raw -o - ${CONTAINER}/Info.plist`));
   }

@@ -6,6 +6,8 @@
    page, double-clicked for an even split, or moved by the arrow keys; it says only where the pointer is, and the main process
    decides the width (src/sim/split.ts). Every word from the main process is set with textContent. */
 
+import { COMMAND_MAX } from "../devsetup/steps";
+
 type Tab = "device" | "browser";
 type Size = "phone" | "tablet" | "desktop" | "fill";
 interface WebState { label: string; size: Size; status: string; loading: boolean; shown: boolean; devtools: boolean; refused: number; held: string }
@@ -112,7 +114,8 @@ function asPlatform(raw: unknown): SetupPlatform | null {
     platform: str(o["platform"], 10), title: str(o["title"], 20), done: num(o["done"]), total: num(o["total"]), ready: o["ready"] === true, next: typeof o["next"] === "string" ? o["next"].slice(0, 80) : null,
     steps: steps.filter((x): x is Record<string, unknown> => typeof x === "object" && x !== null).map((x) => ({
       id: str(x["id"], 30), title: str(x["title"], 80), detail: str(x["detail"], 300), who: str(x["who"], 10), status: str(x["status"], 10),
-      command: typeof x["command"] === "string" ? x["command"].slice(0, 400) : null, open: typeof x["open"] === "string" ? x["open"].slice(0, 30) : null, openLabel: str(x["openLabel"], 40), ticks: str(x["ticks"], 120),
+      // A command is shown whole or not at all: Copy copies the main process's own, which must be what was read.
+    command: typeof x["command"] === "string" && x["command"].length <= COMMAND_MAX ? x["command"] : null, open: typeof x["open"] === "string" ? x["open"].slice(0, 30) : null, openLabel: str(x["openLabel"], 40), ticks: str(x["ticks"], 120),
     })),
   };
 }

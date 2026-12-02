@@ -150,7 +150,8 @@ export class SimPanel {
       else if (action === "open-link") this.web.openHeld();
       else if (action === "split") this.evenSplit();
       else if (action === "expand") this.expand(!this.split.expanded);
-      else if (isSetupAction(action)) { if (this.state.setup !== null) this.hooks.setup(action); }
+      // Set up's words only while its screen is in sight: on the Device tab, the panel in its room. Out of sight it cannot be pressed.
+      else if (isSetupAction(action)) { if (this.setupInSight) this.hooks.setup(action); }
       else if (typeof action === "string" && action.startsWith("size-")) {
         const size = SIZE_NAMES.find((n) => `size-${n}` === action);
         if (size) this.web.setSize(size);
