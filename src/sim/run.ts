@@ -1,4 +1,4 @@
-/* Runs the Xcode tools for "Open in iOS Simulator", one press at a time. Every command is a fixed absolute program with fixed words,
+/* Runs the Xcode tools for "Open in Dev Panel" on an iOS simulator, one press at a time. Every command is a fixed absolute program with fixed words,
    never a shell, with a timeout and a bounded output; the only variable parts are a UDID held to a UUID's shape and a port held to an
    integer, both checked again here. It starts only from the app's own menu (presence.ts): no bridge, IPC or page reaches it.
    Booting a simulator is the only thing it changes on the Mac: it never erases, shuts down, creates or deletes one. Since 0.9.0 it
@@ -22,12 +22,20 @@ const LIST = 30_000;
 const BOOT = 120_000;
 
 /** Bounded: an output over 4 MB (the device list of a Mac with many simulators is about 100 kB) is an error, not memory. */
-export const realRunner: Runner = (file, args, timeoutMs) => new Promise((resolve) => {
-  execFile(file, [...args], { timeout: timeoutMs, maxBuffer: 4_000_000, windowsHide: true }, (err, stdout) => {
-    const code = err === null ? 0 : typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : null;
-    resolve({ code, stdout: typeof stdout === "string" ? stdout : "" });
+export const realRunner: Runner = (file, args, timeoutMs) => runOne(file, args, timeoutMs, undefined);
+
+/** A runner that gives each program the environment `envFor` builds for it, and nothing else of the app's (the Android SDK's tools,
+    0.10.0, src/sim/android-run.ts). */
+export const envRunner = (envFor: (file: string) => Record<string, string>): Runner => (file, args, timeoutMs) => runOne(file, args, timeoutMs, envFor(file));
+
+function runOne(file: string, args: readonly string[], timeoutMs: number, env: Record<string, string> | undefined): Promise<Ran> {
+  return new Promise((resolve) => {
+    execFile(file, [...args], { timeout: timeoutMs, maxBuffer: 4_000_000, windowsHide: true, ...(env ? { env } : {}) }, (err, stdout) => {
+      const code = err === null ? 0 : typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : null;
+      resolve({ code, stdout: typeof stdout === "string" ? stdout : "" });
+    });
   });
-});
+}
 
 /** What putting Expo Go in needs (0.9.0): the project's SDK, read from its Metro's manifest through the forward at a port; the person's
     home, where the simulators' folders are; the install of a carried build into one device; and a line for the panel while it goes. */

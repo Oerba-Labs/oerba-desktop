@@ -81,9 +81,10 @@ export function buildMenu(i: MenuInput): MenuItem[] {
       if (mine.length > 0 || offer.length > 0) sub.push(SEP);
       for (const f of mine) sub.push({ label: `localhost:${f.local} → ${f.remote} (stop)`, action: { type: "stop", id: f.id } });
       for (const p of offer) sub.push({ label: `Open on localhost:${p}`, action: { type: "forward", owner: w.owner, name: w.name, port: p } });
-      // Metro's ports also open in the iOS Simulator on this Mac (src/sim/): it starts the forward itself if it is not running.
+      // Metro's ports also open in the dev panel, on the iOS Simulator or (0.10.0) an Android emulator of this Mac (src/sim/): it starts
+      // the forward itself if it is not running.
       for (const p of METRO_PORTS.filter((n) => !known || known.includes(n))) {
-        if (upstreamName(p, w.name, w.owner) !== null) sub.push({ label: `Open ${p} in iOS Simulator`, action: { type: "simulator", owner: w.owner, name: w.name, port: p } });
+        if (upstreamName(p, w.name, w.owner) !== null) sub.push({ label: `Open ${p} in Dev Panel`, action: { type: "simulator", owner: w.owner, name: w.name, port: p } });
       }
       rows.push({ label: mine.length > 0 ? `${w.name} (localhost:${mine.map((f) => f.local).join(", ")})` : w.name, submenu: sub });
     }
@@ -91,7 +92,7 @@ export function buildMenu(i: MenuInput): MenuItem[] {
     // The dev panel on its own, with or without an app: ticked while it is open, and choosing it then closes it.
     if (i.devPanel) items.push({ label: "Dev Panel", kind: "checkbox", checked: i.devPanel.open, action: { type: "dev-panel" } });
     // The person's yes, each workspace's, to run its code in the simulator, let go at once: each is asked again (0.6.3).
-    if (i.devPanel?.allowed) items.push({ label: `Forget Workspaces Allowed in Simulator (${i.devPanel.allowed})`, action: { type: "forget-allowed" } });
+    if (i.devPanel?.allowed) items.push({ label: `Forget Workspaces Allowed to Run (${i.devPanel.allowed})`, action: { type: "forget-allowed" } });
     if (i.now?.isOwner) items.push({ label: `Waiting on you (${i.now.needs.length})`, action: { type: "route", route: HOME } });
     items.push({ label: "New chat", action: { type: "route", route: CHAT } });
     items.push({ label: "Switch workspace…", action: { type: "palette" } });

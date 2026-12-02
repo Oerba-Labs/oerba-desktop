@@ -81,7 +81,7 @@ assert_fuses "$app" || fail "a fuse is not as configured."
 echo "-- the dev panel's helper: as staged, every binary in it signed by the app's own team"
 assert_serve_sim "$app" signed || fail "serve-sim is not as staged, or not signed by the app's team."
 echo "-- the Android dev panel's helper: as staged"
-assert_serve_emu "$app" || fail "serve-emu is not as staged.
+assert_serve_emu "$app" || fail "serve-emu is not as staged."
 echo "-- the self-test is not in the packed app.asar"
 work="$(mktemp -d)"
 assert_no_selftest "$app" "$work" || { rm -rf "$work"; fail "the self-test, tests or sources are in app.asar."; }

@@ -5,8 +5,10 @@
 
    An emulator is named to the app by its AVD's name, as `avd:<name>`, beside an iOS simulator's UUID: the picker, the memory of each
    workspace's device and the panel carry either. Its serial (`emulator-5554`) is only ever one adb listed while it runs. An Android
-   emulator is a virtual machine, so a workspace's app there reaches none of the Mac's files: the question asked before a workspace's
-   code first runs in the iOS Simulator is not asked for it (the decision of 27 Nov 2026). */
+   emulator is a virtual machine, so a workspace's app there reaches none of the Mac's files; but its connections leave through this
+   Mac, so it reaches what the Mac reaches as the person (Oerba, their other workspaces, their tailnet, and the Mac's own loopback at
+   10.0.2.2). So the question asked once for each workspace before its code first runs in the iOS Simulator is asked for an emulator
+   too (src/present/presence.ts; SECURITY.md). */
 
 import { isPort, isUdid } from "./decide";
 
@@ -123,7 +125,9 @@ export type AndroidOutcome =
   | { kind: "boot-failed"; name: string }
   | { kind: "no-expo-go"; name: string }
   | { kind: "expo-go-unknown-sdk"; name: string; sdk: number; known: number[] }
+  | { kind: "expo-go-newer"; name: string; have: string; want: string; sdk: number }
   | { kind: "expo-go-failed"; name: string; why: string }
+  | { kind: "gone"; name: string }
   | { kind: "open-failed"; name: string }
   | { kind: "failed" };
 
@@ -136,6 +140,8 @@ export function describeAndroid(o: AndroidOutcome): { title: string; body: strin
     case "boot-failed": return { title: "The emulator did not start", body: `${o.name} would not start. Open it from Android Studio's Device Manager once, then try again.` };
     case "no-expo-go": return { title: "Expo Go is not in the emulator", body: `Not in ${o.name}, and the project's Expo SDK could not be read to choose its build. Start Metro in the workspace, then press again.` };
     case "expo-go-unknown-sdk": return { title: `Expo Go for SDK ${o.sdk} is not one this Oerba carries`, body: `It carries Expo Go for SDK ${o.known.join(", ")}. Update Oerba, or install Expo Go for SDK ${o.sdk} in ${o.name} yourself: Expo's page for Expo Go offers its Android build.` };
+    case "expo-go-newer": return { title: `${o.name} has a newer Expo Go`, body: `Expo Go ${o.have} is there, and the project needs Expo Go ${o.want}, for SDK ${o.sdk}. Android does not put an older one over a newer: uninstall Expo Go in the emulator (hold its icon, then Uninstall) and press again.` };
+    case "gone": return { title: "That emulator is no longer on this Mac", body: `${o.name} is not in Android Studio's list now. Choose another device in the panel's list.` };
     case "expo-go-failed": return { title: "Expo Go could not be put in", body: `Into ${o.name}: ${o.why}. Press again to try once more.` };
     case "open-failed": return { title: "Expo Go would not open it", body: `${o.name} refused the address. Is Metro running in the workspace?` };
     case "failed": return { title: "The emulator could not be used", body: "Something went wrong asking Android's tools. Try again, or open the emulator from Android Studio." };

@@ -185,8 +185,8 @@ export async function runSelftest(h: Hooks): Promise<void> {
         const dock = presence.dockLabels();
         check("the Dock menu has Open Oerba, Workspaces with the forwards, and New chat, and no Quit", dock.includes("Open Oerba") && dock.includes("New chat") && dock.some((l) => l.includes("(stop)")) && !dock.includes("Quit Oerba"), dock.join(" | "));
         const labels2 = presence.labels();
-        check("the menu offers the Simulator on Metro's ports and on no web port", labels2.includes("    Open 8081 in iOS Simulator") && labels2.includes("    Open 19000 in iOS Simulator") && !labels2.some((l) => /Open (3000|5173|8000|8080|19006) in iOS Simulator/.test(l)), labels2.join(" | "));
-        check("the Dock menu offers it too", presence.dockLabels().includes("    Open 8081 in iOS Simulator"));
+        check("the menu offers the Simulator on Metro's ports and on no web port", labels2.includes("    Open 8081 in Dev Panel") && labels2.includes("    Open 19000 in Dev Panel") && !labels2.some((l) => /Open (3000|5173|8000|8080|19006) in Dev Panel/.test(l)), labels2.join(" | "));
+        check("the Dock menu offers it too", presence.dockLabels().includes("    Open 8081 in Dev Panel"));
         await h.getRelay().stopAll();
         notes.length = 0;
       } finally {
@@ -206,7 +206,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
     await fetch(`${h.policy.oerbaOrigin}/__now/running`, { method: "POST" });
     await presence.refresh();
 
-    // 4f. "Open in iOS Simulator": offered on Metro's ports and on no web port; a press starts the forward, runs the sequence at the
+    // 4f. "Open in Dev Panel": offered on Metro's ports and on no web port; a press starts the forward, runs the sequence at the
     // number the forward took and says what it did once; a second press while one runs is ignored. The runner is a recorder that
     // answers like an Xcode with one booted iPhone and no Expo Go, so nothing on this Mac is touched.
     {
@@ -467,8 +467,9 @@ export async function runSelftest(h: Hooks): Promise<void> {
         await presence.toggleDevPanel();
         check("  and closes", !panel.open);
         // 4g''. Android (0.10.0), against a stand-in SDK with one emulator running and a stand-in helper: the picker lists it after the
-        // simulators; choosing it shows it in the panel by the serial adb gave; a press opens the app there through the forward, with no
-        // question first (an emulator is a virtual machine); and with no SDK, Android's steps show.
+        // simulators; choosing it shows it in the panel by the serial adb gave; a press asks first, as for the simulator (its code reaches
+        // what this Mac reaches as the person), Not Now running nothing on it, then opens the app there through the forward; and with
+        // no SDK, Android's steps show.
         {
           const AVD = "Selftest_Phone";
           const ID = `avd:${AVD}`;
@@ -510,16 +511,20 @@ export async function runSelftest(h: Hooks): Promise<void> {
               panel.device === ID && emuStarted.at(-1) === `${ID} ${SERIAL}` && booted.length === 0, `${String(panel.device)} ${emuStarted.join()} ${booted.join()}`);
             consentAnswer = false;
             const asks = consentAsks.length;
+            const a00 = adb.length;
+            await presence.openInSimulator("carol", "fresh", 8081);
+            check("a press on the emulator for a workspace not yet allowed asks first, and Not Now runs nothing on it",
+              consentAsks.slice(asks).join() === "carol/fresh" && adb.length === a00 && !h.getRelay().list().some((f) => f.owner === "carol"), `${consentAsks.slice(asks).join()} ${adb.slice(a00).join(" | ")}`);
+            consentAnswer = true;
             const a0 = adb.length;
             await presence.openInSimulator("carol", "fresh", 8081);
             const local = h.getRelay().list().find((f) => f.owner === "carol" && f.remote === 8081)?.local ?? 0;
             const ran = adb.slice(a0);
-            check("a press on the emulator asks no question, maps the forward's port into it and opens the address in Expo Go there",
-              consentAsks.length === asks && local > 0 && ran.includes(`adb -s ${SERIAL} reverse tcp:${local} tcp:${local}`) && ran.includes(`adb -s ${SERIAL} shell am start -a android.intent.action.VIEW -d exp://127.0.0.1:${local} host.exp.exponent`),
+            check("  and Open maps the forward's port into it and opens the address in Expo Go there",
+              consentAsks.slice(asks).join() === "carol/fresh,carol/fresh" && local > 0 && ran.includes(`adb -s ${SERIAL} reverse tcp:${local} tcp:${local}`) && ran.includes(`adb -s ${SERIAL} shell am start -a android.intent.action.VIEW -d exp://127.0.0.1:${local} host.exp.exponent`),
               `${consentAsks.slice(asks).join()} ${local} ${ran.join(" | ")}`);
             check("  and the panel shows the app on that emulator", panel.device === ID && panel.context?.name === "fresh" && emuStarted.at(-1) === `${ID} ${SERIAL}`, `${String(panel.device)} ${panel.context?.name}`);
             check("  and nothing was put in: Expo Go there is the SDK's", !ran.some((c) => c.includes(" install ")), ran.join(" | "));
-            consentAnswer = true;
             haveSdk = false;
             await presence.openInSimulator("carol", "fresh", 8081);
             await until("Android's steps", () => panel.status.setup?.view === "android");
@@ -874,7 +879,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
       const offerNote = notes.slice(notes0).find((n) => n.title === "demo's app is running");
       check("the offer was notified, naming the device last used for that workspace", offerNote?.body === "Open it on iPhone 17 Pro", notes.slice(notes0).map((n) => `${n.title}: ${n.body}`).join(" | "));
       const labels3 = presence.labels();
-      check("the menu offers the ports the workspace listens on, and no other", labels3.includes("    Open on localhost:3000") && labels3.includes("    Open 8081 in iOS Simulator") && !labels3.includes("    Open on localhost:5173") && !labels3.includes("    Open 19000 in iOS Simulator"), labels3.join(" | "));
+      check("the menu offers the ports the workspace listens on, and no other", labels3.includes("    Open on localhost:3000") && labels3.includes("    Open 8081 in Dev Panel") && !labels3.includes("    Open on localhost:5173") && !labels3.includes("    Open 19000 in Dev Panel"), labels3.join(" | "));
       listening = [3000];
       await presence.refresh();
       const realRun = simulator.run;

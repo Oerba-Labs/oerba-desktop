@@ -16,7 +16,7 @@ import type { RelayManager } from "../relay/manager";
 import { describe, expoHint, METRO_PORTS, pickerGroups, runtimeLabel } from "../sim/decide";
 import { listDevices, OnePress, openInSimulator, quitExpoGo, readyDevice, simulator } from "../sim/run";
 import { avdId, avdOf, describeAndroid, pickerEmulators, type Emulator } from "../sim/android";
-import { android, listEmulators, openOnEmulator, readyEmulator } from "../sim/android-run";
+import { android, listEmulators, openOnEmulator, quitExpoGoOnEmulators, readyEmulator } from "../sim/android-run";
 import { upstreamName } from "../relay/rules";
 import { workspaceKey, type DeviceMemory } from "../sim/remember";
 import type { PanelContext, Tab } from "../sim/panel";
@@ -95,8 +95,9 @@ export interface Deps {
   ports: PortsReader | null;
 }
 
-/** Whether the person lets a workspace's code run in the iOS Simulator, where it can read the Mac's files (SECURITY.md): asked once for
-    each workspace, before anything of it is started, and kept (src/sim/remember.ts). main sets `ask` to its dialog; until it does, the
+/** Whether the person lets a workspace's code run on this Mac's devices: in the iOS Simulator, where it can read the Mac's files, and in
+    either the simulator or (0.10.0) an Android emulator, where it reaches what the Mac reaches on the network as the person
+    (SECURITY.md). Asked once for each workspace, whichever device, before anything of it is started, and kept (src/sim/remember.ts). main sets `ask` to its dialog; until it does, the
     answer is no. The self-test replaces it with a recorder. */
 export const consent = { ask: async (_owner: string, _name: string): Promise<boolean> => false };
 
@@ -317,7 +318,7 @@ export class Presence {
     }
   }
 
-  /** The press "Open in iOS Simulator" on a Metro port: starts the forward if it is not running, then runs src/sim/'s sequence at the
+  /** The press "Open in Dev Panel" on a Metro port: starts the forward if it is not running, then runs src/sim/'s sequence at the
       number the forward took, and says in one notification what it did. A press while one is running is ignored. Only the menu calls it. */
   async openInSimulator(owner: string, name: string, port: number, udid: string | null = null): Promise<void> {
     if (!METRO_PORTS.includes(port)) return;
@@ -341,11 +342,13 @@ export class Presence {
       const remembered = this.d.memory.get(owner, name);
       const preferred = udid ?? shown?.udid ?? remembered?.udid ?? null;
       const deviceName = udid !== null ? this.choices.get(choiceKey(udid)) ?? null : shown?.name ?? remembered?.name ?? null;
-      // An Android emulator (0.10.0), only ever chosen in the panel's picker: a virtual machine, which reaches none of the Mac's files.
+      // An Android emulator (0.10.0), only ever chosen in the panel's picker.
       const emulator = panel ? avdOf(preferred) : null;
-      // In the iOS Simulator its code runs on this Mac, as the person, and can read their files: asked once for each workspace, before
-      // any of it starts, the forward included. Not now opens nothing and says nothing; the next press asks again.
-      if (emulator === null && !this.d.memory.isAllowed(owner, name)) {
+      // In the iOS Simulator its code runs on this Mac, as the person, and can read their files; there and in an emulator (a virtual
+      // machine, whose connections still leave through this Mac) it reaches what the Mac reaches as the person. Asked once for each
+      // workspace, whichever device, before any of it starts, the forward included. Not now opens nothing and says nothing; the next
+      // press asks again.
+      if (!this.d.memory.isAllowed(owner, name)) {
         const forgets = this.forgets;
         // Open after a Forget pressed while the question was open is not kept, and opens nothing: the later word wins.
         if (!(await consent.ask(owner, name)) || this.forgets !== forgets) return;
@@ -416,8 +419,7 @@ export class Presence {
   private async showEmulator(panel: PanelDeps, avd: string | null): Promise<void> {
     const r = await readyEmulator(android.deps, avd);
     if (r.kind === "no-sdk" || r.kind === "no-emulator") { panel.setup("android"); return; }
-    if (r.kind !== "ready") { const w = describeAndroid(r.kind === "boot-failed" ? r : { kind: "failed" }); panel.say(clean(`${w.title}. ${w.body}`, 200)); return; }
-    if (avd !== null && r.emulator.avd !== avd) { panel.say("That emulator is no longer on this Mac."); return; }
+    if (r.kind !== "ready") { const w = describeAndroid(r.kind === "boot-failed" || r.kind === "gone" ? r : { kind: "failed" }); panel.say(clean(`${w.title}. ${w.body}`, 200)); return; }
     const id = avdId(r.emulator.avd);
     if (id === null) return;
     const seen = { udid: id, name: clean(r.emulator.name, 60) || "Android emulator" };
@@ -651,8 +653,9 @@ export class Presence {
     await this.toggleDevPanel(mine);
   }
 
-  /** Every workspace's yes to run in the simulator let go (the menu's Forget item): each is asked again before it next opens there.
-      What was let run is stopped with it: the panel closed (serve-sim with it) and Expo Go quit on each booted simulator, so no
+  /** Every workspace's yes to run on this Mac's devices let go (the menu's Forget item): each is asked again before it next opens there.
+      What was let run is stopped with it: the panel closed (its helper with it) and Expo Go quit on each booted simulator and each
+      running emulator, so no
       app let run before goes on running and reloading. The forwards stay, as Open on localhost uses them; Stop in the menu ends
       each. Waits for a press under way, so the stop is never dropped. */
   async forgetAllowed(): Promise<void> {
@@ -663,7 +666,7 @@ export class Presence {
       while (this.simPress.running) await new Promise((r) => setTimeout(r, 100));
       await this.simPress.run(async () => {
         try { if (this.d.panel?.isOpen()) await this.d.panel.close(); }
-        finally { await quitExpoGo(simulator.run); }
+        finally { await quitExpoGo(simulator.run); await quitExpoGoOnEmulators(android.deps).catch(() => undefined); }
       });
     } catch { /* the yes is let go whatever the stop met; the notice below still comes */ }
     this.render();

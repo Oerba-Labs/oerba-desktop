@@ -77,8 +77,8 @@ test("the menu offers the ports a workspace listens on when On-Demand has said, 
   const now: NowModel = { isOwner: false, workspaces: [{ owner: "alice", name: "demo", status: "running" }, { owner: "alice", name: "web", status: "running" }], needs: [], deploys: [] };
   const labels = labelsOf(buildMenu({ inOerba: true, now, loginItem: false, paletteKey: true, chatKey: true, update: null, listening: new Map([["alice/demo", [4000, 8081]]]) }));
   const demo = labels.slice(labels.indexOf("  demo"), labels.indexOf("  web"));
-  assert.deepEqual(demo, ["  demo", "    Open in Oerba", "    Open on localhost:4000", "    Open on localhost:8081", "    Open 8081 in iOS Simulator"]);
-  assert.ok(labels.includes("    Open on localhost:5173") && labels.includes("    Open 19000 in iOS Simulator"), "a workspace not read is offered the usual ports");
+  assert.deepEqual(demo, ["  demo", "    Open in Oerba", "    Open on localhost:4000", "    Open on localhost:8081", "    Open 8081 in Dev Panel"]);
+  assert.ok(labels.includes("    Open on localhost:5173") && labels.includes("    Open 19000 in Dev Panel"), "a workspace not read is offered the usual ports");
   const quiet = labelsOf(buildMenu({ inOerba: true, now, loginItem: false, paletteKey: true, chatKey: true, update: null, listening: new Map([["alice/demo", []]]) }));
   assert.deepEqual(quiet.slice(quiet.indexOf("  demo"), quiet.indexOf("  web")), ["  demo", "    Open in Oerba"], "nothing listening, nothing offered");
 });

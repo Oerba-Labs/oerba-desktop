@@ -11,7 +11,7 @@ import {
   parseAdbDevices, parseAvdName, parseAvds, pickEmulator, pickerEmulators, reverseArgs, type AndroidOutcome,
 } from "../src/sim/android";
 import { androidEnv, findAndroidSdk, listEmulators, openOnEmulator, readyEmulator, startedCount, stopStarted, type AndroidDeps, type AndroidExpo, type AndroidSdk } from "../src/sim/android-run";
-import { configurePage, cookieToken, deviceList, EMU_ROUTES, frontArgs, hostOk, isClientFile, isToken, readMessage, route, sameOrigin, socketRoute, tokenCookie } from "../src/sim/emu-rules";
+import { configurePage, cookieToken, deviceList, EMU_ROUTES, oneDevice, frontArgs, hostOk, isClientFile, isToken, readMessage, route, sameOrigin, socketRoute, tokenCookie } from "../src/sim/emu-rules";
 import { EXPO_GO_BUILDS, keptName, planExpoGo, type Build } from "../src/sim/expogo";
 import { installAndroid, type FetchBytes } from "../src/sim/expogo-get";
 import { DeviceMemory, parseRemembered } from "../src/sim/remember";
@@ -87,6 +87,7 @@ test("every outcome is said in words, and Android Studio is named where it is mi
     { kind: "opened", avd: AVD, serial: SERIAL, name: "Medium Phone", booted: true, port: 8081, put: "58.0.6" }, { kind: "no-sdk" }, { kind: "no-emulator" },
     { kind: "boot-failed", name: "x" }, { kind: "no-expo-go", name: "x" }, { kind: "expo-go-unknown-sdk", name: "x", sdk: 60, known: [58] },
     { kind: "expo-go-failed", name: "x", why: "y" }, { kind: "open-failed", name: "x" }, { kind: "failed" },
+    { kind: "expo-go-newer", name: "x", have: "59.0.1", want: "58.0.6", sdk: 58 }, { kind: "gone", name: "x" },
   ];
   for (const o of all) { const w = describeAndroid(o); assert.ok(w.title.length > 0 && w.body.length > 0, o.kind); }
   assert.match(describeAndroid({ kind: "no-sdk" }).title, /Android Studio/);
@@ -96,7 +97,7 @@ test("every outcome is said in words, and Android Studio is named where it is mi
 // ---- the environment, and finding the SDK -------------------------------------------------------------------------------------
 
 test("the emulator and adb get an environment built for them, not the app's", () => {
-  const env = androidEnv({ HOME: "/Users/someone", TMPDIR: "/var/folders/x/", USER: "someone", ANDROID_SERIAL: "R58M", PATH: "/opt/evil/bin", NODE_OPTIONS: "--require x", ANDROID_AVD_HOME: "relative/avd", DYLD_INSERT_LIBRARIES: "/x.dylib" }, SDK.root);
+  const env = androidEnv({ HOME: "/Users/someone", TMPDIR: "/var/folders/x/", USER: "someone", ANDROID_SERIAL: "R58M", PATH: "/opt/evil/bin", NODE_OPTIONS: "--require x", ANDROID_AVD_HOME: "relative/avd", DYLD_INSERT_LIBRARIES: "/x.dylib", ANDROID_ADB_SERVER_PORT: "5099", SERVE_EMU_SCRCPY_BASE_URL: "https://example.com/" }, SDK.root);
   assert.deepEqual(Object.keys(env).sort(), ["ANDROID_HOME", "HOME", "NO_COLOR", "PATH", "TMPDIR", "USER"]);
   assert.equal(env["PATH"], `${SDK.root}/platform-tools:${SDK.root}/emulator:/usr/bin:/bin:/usr/sbin:/sbin`);
   assert.equal(androidEnv({ ANDROID_AVD_HOME: "/Users/someone/avd" }, SDK.root)["ANDROID_AVD_HOME"], "/Users/someone/avd");
@@ -145,7 +146,7 @@ function standIn(opts: { avds?: string[]; running?: Record<string, string>; expo
   const installs: string[][] = [];
   const expo = (sdk: number | null): AndroidExpo => ({
     sdk: async () => sdk,
-    install: async (serial, adb, build, _p, replacing) => { installs.push([serial, adb, build.version, String(replacing)]); if (opts.install) return { why: opts.install }; expoGo = build.version; return true; },
+    install: async (serial, adb, build) => { installs.push([serial, adb, build.version]); if (opts.install) return { why: opts.install }; expoGo = build.version; return true; },
   });
   return { deps, calls, started, installs, expo, running };
 }
@@ -174,6 +175,16 @@ test("an emulator already running is used as it is; one that is not is started w
   assert.deepEqual(t.calls.at(-1), [SDK.adb, "-s", "emulator-5556", "emu", "kill"]);
   assert.equal(startedCount(), 0);
   assert.equal(await stopStarted(s.deps), 0, "one the person started is let be");
+  // One the app started, gone, its serial since taken by an emulator the person started: asked its AVD, and let be.
+  const u = standIn({ avds: [AVD, "Pixel_9"], bootAfter: 1 });
+  await readyEmulator(u.deps, AVD);
+  u.running.delete(AVD);
+  u.running.set("Pixel_9", "emulator-5556");
+  assert.equal(await stopStarted(u.deps), 0);
+  assert.ok(!u.calls.some((c) => c.includes("kill")), "the person's emulator at that serial is not stopped");
+  assert.equal(startedCount(), 0);
+  // An emulator asked for that the Mac no longer has: said, and no other used in its place.
+  assert.deepEqual(await readyEmulator(standIn({ avds: ["Pixel_9"], running: { Pixel_9: SERIAL } }).deps, AVD), { kind: "gone", name: "Medium Phone API 37.0" });
 
   assert.deepEqual(await readyEmulator(standIn({ start: false }).deps, null), { kind: "boot-failed", name: "Medium Phone API 37.0" });
   assert.deepEqual(await readyEmulator(standIn({ avds: [] }).deps, null), { kind: "no-emulator" });
@@ -191,12 +202,17 @@ test("the press maps the forward's port, opens the address in Expo Go, and puts 
   const missing = standIn({ running: { [AVD]: SERIAL }, expoGo: null });
   const said: string[] = [];
   assert.equal((await openOnEmulator(8081, missing.deps, { avd: AVD, expo: missing.expo(58), said: (t) => said.push(t) })).kind, "opened");
-  assert.deepEqual(missing.installs, [[SERIAL, SDK.adb, EXPO_GO_BUILDS[58]!.android.version, "false"]]);
+  assert.deepEqual(missing.installs, [[SERIAL, SDK.adb, EXPO_GO_BUILDS[58]!.android.version]]);
   assert.ok(said.some((t) => t.startsWith("Putting Expo Go 58 into")));
 
   const other = standIn({ running: { [AVD]: SERIAL }, expoGo: "54.0.2" });
-  await openOnEmulator(8081, other.deps, { avd: AVD, expo: other.expo(58) });
-  assert.deepEqual(other.installs.map((i) => i[3]), ["true"], "another SDK's is replaced");
+  assert.equal((await openOnEmulator(8081, other.deps, { avd: AVD, expo: other.expo(58) })).kind, "opened");
+  assert.equal(other.installs.length, 1, "an older SDK's is put over, as Android allows");
+  assert.ok(!other.calls.some((c) => c.includes("uninstall")), "and nothing is uninstalled");
+  const newer = standIn({ running: { [AVD]: SERIAL }, expoGo: "59.0.1" });
+  assert.deepEqual(await openOnEmulator(8081, newer.deps, { avd: AVD, expo: newer.expo(58) }), { kind: "expo-go-newer", name: "Medium Phone API 37.0", have: "59.0.1", want: EXPO_GO_BUILDS[58]!.android.version, sdk: 58 });
+  assert.deepEqual(newer.installs, [], "a newer Expo Go is the person's to remove: nothing is put in or taken out");
+  assert.deepEqual(await openOnEmulator(8081, standIn({ avds: ["Pixel_9"], running: { Pixel_9: SERIAL } }).deps, { avd: AVD, expo: null }), { kind: "gone", name: "Medium Phone API 37.0" });
 
   assert.deepEqual(await openOnEmulator(8081, standIn({ running: { [AVD]: SERIAL } }).deps, { avd: AVD, expo: standIn().expo(99) }), { kind: "expo-go-unknown-sdk", name: "Medium Phone API 37.0", sdk: 99, known: Object.keys(EXPO_GO_BUILDS).map(Number) });
   assert.equal((await openOnEmulator(8081, standIn({ running: { [AVD]: SERIAL }, expoGo: null }).deps, { avd: AVD, expo: null })).kind, "no-expo-go");
@@ -217,7 +233,7 @@ test("the carried Android build is an APK, chosen for an emulator as the iOS one
   assert.equal(planExpoGo(b.version, 58, EXPO_GO_BUILDS, "android").kind, "open");
 });
 
-test("an APK is installed into the one emulator from a checked copy, the old Expo Go removed first only when replacing", async () => {
+test("an APK is installed into the one emulator from a checked copy, over what is there, and nothing is uninstalled", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "oerba-apk-test-"));
   try {
     const bytes = Buffer.from("an Expo Go APK, as a test has it ".repeat(300));
@@ -225,19 +241,17 @@ test("an APK is installed into the one emulator from a checked copy, the old Exp
     const fetchFn: FetchBytes = async () => ({ status: 200, body: (async function* () { yield bytes; })() });
     const calls: string[][] = [];
     const run: Runner = async (file, args) => { calls.push([file, ...args]); if (args[2] === "install") assert.ok(existsSync(args[4]!), "the copy is there while it is installed"); return { code: 0, stdout: args[2] === "install" ? "Performing Streamed Install\nSuccess\n" : "Success\n" }; };
-    assert.equal(await installAndroid(SERIAL, SDK.adb, b, { dir, fetchFn, run }, () => undefined, false), true);
+    assert.equal(await installAndroid(SERIAL, SDK.adb, b, { dir, fetchFn, run }, () => undefined), true);
     assert.equal(calls.length, 1);
     assert.deepEqual(calls[0]!.slice(0, 4), [SDK.adb, "-s", SERIAL, "install"]);
     assert.match(calls[0]![5]!, /\/unpack-[^/]+\/build\.apk$/);
     assert.deepEqual(readdirSync(dir), ["Expo-Go-58.0.6.apk"], "the copy is gone and the kept APK stays");
-    calls.length = 0;
-    assert.equal(await installAndroid(SERIAL, SDK.adb, b, { dir, fetchFn, run }, () => undefined, true), true);
-    assert.deepEqual(calls.map((c) => c.slice(3, 5).join(" ")), ["uninstall host.exp.exponent", `install -r`]);
+    assert.deepEqual(calls[0]!.slice(3, 5), ["install", "-r"]);
     const refusing: Runner = async () => ({ code: 0, stdout: "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]\n" });
-    assert.deepEqual(await installAndroid(SERIAL, SDK.adb, b, { dir, fetchFn, run: refusing }, () => undefined, false), { why: "the emulator would not install it" });
+    assert.deepEqual(await installAndroid(SERIAL, SDK.adb, b, { dir, fetchFn, run: refusing }, () => undefined), { why: "the emulator would not install it" });
     const noRun: Runner = async () => { throw new Error("nothing is run"); };
     for (const [serial, adb, build] of [["R58M", SDK.adb, b], [SERIAL, "adb", b], [SERIAL, SDK.adb, EXPO_GO_BUILDS[58]!.ios]] as const) {
-      assert.ok((await installAndroid(serial, adb, build, { dir, fetchFn, run: noRun }, () => undefined, false)) !== true, `${serial} ${adb} ${build.url}`);
+      assert.ok((await installAndroid(serial, adb, build, { dir, fetchFn, run: noRun }, () => undefined)) !== true, `${serial} ${adb} ${build.url}`);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -258,14 +272,22 @@ test("the front passes on only the routes that show and drive the one emulator",
   assert.deepEqual(route("GET", "/api/devices", SERIAL), { kind: "devices" });
   assert.deepEqual(route("GET", "/_expo/static/js/web/index-abc123.js", SERIAL), { kind: "file", path: "/_expo/static/js/web/index-abc123.js" });
   assert.deepEqual(route("POST", "/vendor/serve-emu/api/tap", SERIAL), { kind: "serve-emu", path: "/api/tap" });
+  assert.deepEqual(route("POST", "/vendor/serve-emu/api/screenshot", SERIAL), { kind: "serve-emu", path: "/api/screenshot" });
   assert.deepEqual(route("GET", `/vendor/serve-emu/api/foreground?device=${SERIAL}`, SERIAL), { kind: "serve-emu", path: "/api/foreground" });
   for (const [m, u] of [
     ["POST", "/vendor/serve-emu/api/apps/install"], ["POST", "/vendor/serve-emu/api/files/import"], ["POST", "/vendor/serve-emu/api/avds/start"], ["POST", "/vendor/serve-emu/api/avds/stop"],
     ["POST", "/vendor/serve-emu/api/devices/select"], ["POST", "/vendor/serve-emu/api/stream-mode"], ["POST", "/vendor/serve-emu/api/location"], ["GET", "/vendor/serve-emu/api/tap"],
+    ["POST", "/vendor/serve-emu/api/devices"], ["GET", "/vendor/serve-emu/api/apps/icon?packageName=host.exp.exponent"], ["GET", "/vendor/serve-emu/api/screenshot"],
     ["GET", "/vendor/serve-emu/api/foreground?device=emulator-5556"], ["GET", `/vendor/serve-emu/api/foreground?device=${SERIAL}&device=emulator-5556`], ["POST", "/"], ["DELETE", "/api/devices"],
   ] as const) assert.deepEqual(route(m, u, SERIAL), { kind: "refused" }, `${m} ${u}`);
   for (const u of ["/index.html", "/_expo/static/css/../../../index.html", "/vendor/serve-sim/api", "/models/x.glb", "//evil.example/x", "/_expo/static/js/web/a b.js"]) assert.equal(route("GET", u, SERIAL).kind, "missing", u);
-  assert.ok(!EMU_ROUTES.has("/api/apps/install") && !EMU_ROUTES.has("/api/files/import"));
+  assert.ok(!EMU_ROUTES.has("/api/apps/install") && !EMU_ROUTES.has("/api/files/import") && !EMU_ROUTES.has("/api/devices") && !EMU_ROUTES.has("/api/apps/icon"));
+  // serve-emu's device list is asked by the front and cut to the one emulator: a phone on USB is never named to the page.
+  assert.deepEqual(route("GET", "/vendor/serve-emu/api/devices", SERIAL), { kind: "emu-devices" });
+  const listed = { ok: true, currentSerial: SERIAL, devices: [{ serial: "R58M123ABC", model: "SM-S928B", physical: true }, { serial: SERIAL, model: "sdk_gphone64_arm64", current: true }] };
+  assert.deepEqual(oneDevice(listed, SERIAL), { ok: true, currentSerial: SERIAL, devices: [{ serial: SERIAL, model: "sdk_gphone64_arm64", current: true }] });
+  for (const junk of [null, "x", { devices: "x" }, []]) assert.equal(oneDevice(junk, SERIAL), null, JSON.stringify(junk));
+  assert.deepEqual(oneDevice({ devices: [null, 5, { serial: "emulator-5556" }] }, SERIAL), { ok: true, currentSerial: SERIAL, devices: [] });
   assert.ok(isClientFile("/favicon.ico") && !isClientFile("/_expo/static/css/x.map"));
   assert.equal(socketRoute("/vendor/serve-emu/ws", SERIAL), "serve-emu");
   assert.equal(socketRoute("/api/devices/ws", SERIAL), "devices");

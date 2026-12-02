@@ -16,7 +16,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { isPort, isUdid } from "./decide";
-import { EXPO_GO_PACKAGE, isEmulatorSerial } from "./android";
+import { isEmulatorSerial } from "./android";
 import { isApk, isCarried, keptName, manifestSdk, MAX_MANIFEST, type Build, type Progress } from "./expogo";
 import type { Runner } from "./run";
 
@@ -147,13 +147,12 @@ async function withCheckedCopy(b: Build, d: GetDeps, progress: Progress, name: s
 }
 
 /** Puts a carried APK into one running emulator, by its serial, with the SDK's own adb (an absolute path the caller found): the kept
-    APK, or a fresh download, copied and checked as for iOS, then `adb -s <serial> install` of that copy. `replacing` uninstalls the
-    Expo Go there first (another SDK's), since Android refuses an older build over a newer. */
-export async function installAndroid(serial: string, adb: string, b: Build, d: GetDeps, progress: Progress, replacing: boolean): Promise<true | { why: string }> {
+    APK, or a fresh download, copied and checked as for iOS, then `adb -s <serial> install -r` of that copy, which keeps Expo Go's own
+    data where one is there. Nothing is uninstalled: an Expo Go newer than the carried one is the person's to remove (src/sim/android-run.ts). */
+export async function installAndroid(serial: string, adb: string, b: Build, d: GetDeps, progress: Progress): Promise<true | { why: string }> {
   if (!isEmulatorSerial(serial)) return { why: "that emulator is not one this Mac listed" };
   if (!adb.startsWith("/") || !isApk(b)) return { why: "that build is not Android's" };
   return withCheckedCopy(b, d, progress, "build.apk", async (copy) => {
-    if (replacing) await d.run(adb, ["-s", serial, "uninstall", EXPO_GO_PACKAGE], INSTALL_MS);
     const r = await d.run(adb, ["-s", serial, "install", "-r", copy], INSTALL_MS);
     // adb prints "Success" when the package manager took it; a refusal prints "Failure [...]", sometimes with status 0.
     return r.code === 0 && /^Success\s*$/m.test(r.stdout) ? true : { why: "the emulator would not install it" };
@@ -166,12 +165,12 @@ export type FetchManifest = (url: string, init: { signal: AbortSignal; redirect:
 /** The project's Expo SDK, from its Metro's manifest through the app's own forward at `port` on this Mac, asked as Expo Go asks for an
     iOS app; null where it does not answer in time, answers more than a manifest may be, or anything but a manifest naming one SDK
     (src/sim/expogo.ts, manifestSdk). What the workspace says is read for that number alone. */
-export async function readSdk(port: number, fetchFn: FetchManifest): Promise<number | null> {
+export async function readSdk(port: number, fetchFn: FetchManifest, platform: "ios" | "android" = "ios"): Promise<number | null> {
   if (!isPort(port)) return null;
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 15_000);
   try {
-    const res = await fetchFn(`http://127.0.0.1:${port}/`, { signal: ctl.signal, redirect: "manual", headers: { "expo-platform": "ios", accept: "application/expo+json,application/json" } });
+    const res = await fetchFn(`http://127.0.0.1:${port}/`, { signal: ctl.signal, redirect: "manual", headers: { "expo-platform": platform, accept: "application/expo+json,application/json" } });
     if (res.status !== 200 || res.body === null) return null;
     const parts: Uint8Array[] = [];
     let got = 0;

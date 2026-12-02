@@ -129,7 +129,7 @@ test("a workspace's route is encoded, and an odd name has none", () => {
 
 test("the menu: an owner's has everything, a developer's has no waiting entry, and before setup is done only the basics", () => {
   const owner = labelsOf(buildMenu({ inOerba: true, now: model({ workspaces: [{ owner: "alice", name: "demo", status: "running" }, { owner: "alice", name: "off", status: "stopped" }], needs: [need("a")] }), loginItem: false, paletteKey: true, chatKey: true, update: null }));
-  assert.deepEqual(owner, ["Open Oerba", "Workspaces", "  demo", "    Open in Oerba", "    Open on localhost:3000", "    Open on localhost:5173", "    Open on localhost:8000", "    Open on localhost:8080", "    Open on localhost:8081", "    Open on localhost:19000", "    Open on localhost:19006", "    Open 8081 in iOS Simulator", "    Open 19000 in iOS Simulator", "Waiting on you (1)", "New chat", "Switch workspace…", "Open at login", "Quit Oerba"]);
+  assert.deepEqual(owner, ["Open Oerba", "Workspaces", "  demo", "    Open in Oerba", "    Open on localhost:3000", "    Open on localhost:5173", "    Open on localhost:8000", "    Open on localhost:8080", "    Open on localhost:8081", "    Open on localhost:19000", "    Open on localhost:19006", "    Open 8081 in Dev Panel", "    Open 19000 in Dev Panel", "Waiting on you (1)", "New chat", "Switch workspace…", "Open at login", "Quit Oerba"]);
   const dev = labelsOf(buildMenu({ inOerba: true, now: model({ isOwner: false }), loginItem: false, paletteKey: true, chatKey: true, update: null }));
   assert.equal(dev.some((l) => l.startsWith("Waiting")), false);
   assert.deepEqual(labelsOf(buildMenu({ inOerba: false, now: null, loginItem: false, paletteKey: true, chatKey: true, update: null })), ["Open Oerba", "Open at login", "Quit Oerba"]);
@@ -210,7 +210,7 @@ test("the menu has Dev Panel where the app has the panel, ticked while it is ope
 test("the menu offers to forget the workspaces allowed in the simulator, with their count, only while there are some", () => {
   const base = { inOerba: true, now: null, loginItem: false, paletteKey: true, chatKey: true, update: null };
   const forget = (allowed?: number) => buildMenu({ ...base, devPanel: { open: false, ...(allowed === undefined ? {} : { allowed }) } }).find((m) => m.action?.type === "forget-allowed");
-  assert.deepEqual(forget(3), { label: "Forget Workspaces Allowed in Simulator (3)", action: { type: "forget-allowed" } });
+  assert.deepEqual(forget(3), { label: "Forget Workspaces Allowed to Run (3)", action: { type: "forget-allowed" } });
   assert.equal(forget(0), undefined);
   assert.equal(forget(), undefined);
 });

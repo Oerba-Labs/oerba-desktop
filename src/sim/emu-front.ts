@@ -7,9 +7,11 @@
    the utility process's own channel (never the command line, the environment or its output). The page's first load carries the token,
    which becomes an HttpOnly cookie of the front's own origin, held in the panel's in-memory session. Every request must name the front's
    own address as its Host, come from its own page and carry the cookie; the routes it passes on are src/sim/emu-rules.ts's, for the one
-   emulator it was started for. It fetches nothing: scrcpy's server is checked against its carried digest before anything starts, and the
-   helper stops if it is not that. Started with words of the app's own (the serial and the AVD's name) and an environment the app built
-   (src/sim/emu-server.ts). */
+   emulator it was started for. Nothing is fetched: scrcpy's server is checked against its carried digest before anything starts, and the
+   helper stops if it is not that. serve-emu's own code to fetch that server, and its update check, are carried but never reached: the
+   server is where serve-emu looks, the variable that would move its address is never in the environment the app builds
+   (src/sim/android-run.ts, androidEnv), and the router never calls the check. Started with words of the app's own (the serial and
+   the AVD's name) and an environment the app built (src/sim/emu-server.ts). */
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -18,7 +20,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { avdLabel } from "./android";
-import { configurePage, cookieToken, deviceList, frontArgs, frontOrigin, hostOk, isClientFile, route, sameOrigin, socketRoute, tokenCookie, type FrontMessage } from "./emu-rules";
+import { configurePage, cookieToken, deviceList, oneDevice, frontArgs, frontOrigin, hostOk, isClientFile, route, sameOrigin, socketRoute, tokenCookie, type FrontMessage } from "./emu-rules";
 
 /** scrcpy's server, which serve-emu pushes to the device: the release serve-emu pins, as GitHub gives its size and digest. */
 export const SCRCPY = { file: "scrcpy-server-v4.0", size: 732_226, sha256: "84924bd564a1eb6089c872c7521f968058977f91f5ff02514a8c74aff3210f3a" } as const;
@@ -139,6 +141,17 @@ const server = http.createServer((req, res) => {
           b.once("error", () => res.destroy());
           res.once("close", () => b.destroy());
           b.pipe(res);
+        } catch { if (!res.headersSent) end(502); else res.destroy(); }
+      })();
+      return;
+    case "emu-devices":
+      void (async () => {
+        try {
+          const out = await router.handleRequest(toRouter(req, "/api/devices", ""));
+          const one = out.ok ? oneDevice(await out.json(), serial) : null;
+          if (one === null) { end(502); return; }
+          res.writeHead(200, { ...plain, "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify(one));
         } catch { if (!res.headersSent) end(502); else res.destroy(); }
       })();
       return;

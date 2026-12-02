@@ -5,7 +5,7 @@
 
 import { EXPO_GO_BUILDS } from "./expogo";
 
-/** The workspace ports that are Metro's: only these are offered "Open in iOS Simulator" (the web ports and 19006's web page are not). */
+/** The workspace ports that are Metro's: only these are offered "Open in Dev Panel" (the web ports and 19006's web page are not). */
 export const METRO_PORTS: readonly number[] = [8081, 19000];
 
 /** Expo Go's bundle identifier, the same for every iOS build of it. */

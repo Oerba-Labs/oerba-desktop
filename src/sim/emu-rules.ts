@@ -8,13 +8,13 @@
 import { isAvdName, isEmulatorSerial } from "./android";
 
 /** serve-emu's routes the page may reach, under /vendor/serve-emu, and the methods for each. Every other route of serve-emu's is
-    refused: among them installing an app (/api/apps/install), pushing a file (/api/files/import), starting or stopping an emulator
+    refused: among them an app's icon (/api/apps/icon, which pulls the app's APK from the device and unpacks it on
+    the Mac), installing an app (/api/apps/install), pushing a file (/api/files/import), starting or stopping an emulator
     (/api/avds/*), choosing another device (/api/devices/select), feeding the camera a picture, replaying or recording a session, routes
     of GPS points, an app's permissions and data, and WebRTC, which the panel does not use. */
 export const EMU_ROUTES: ReadonlyMap<string, readonly string[]> = new Map([
   // What the page reads to know the device and draw its toolbar.
   ["/api", ["GET"]],
-  ["/api/devices", ["GET"]],
   ["/api/stream-settings", ["GET"]],
   ["/api/stream-mode", ["GET"]],
   ["/api/camera", ["GET"]],
@@ -29,7 +29,6 @@ export const EMU_ROUTES: ReadonlyMap<string, readonly string[]> = new Map([
   ["/api/display-density", ["GET"]],
   ["/api/location", ["GET"]],
   ["/api/metrics", ["GET"]],
-  ["/api/apps/icon", ["GET"]],
   ["/health", ["GET"]],
   // What the person does on the device: taps, swipes, keys and text, the keyboard shown or hidden, rotation, a screenshot.
   ["/api/tap", ["POST"]],
@@ -38,7 +37,7 @@ export const EMU_ROUTES: ReadonlyMap<string, readonly string[]> = new Map([
   ["/api/text", ["POST"]],
   ["/api/software-keyboard", ["GET", "POST"]],
   ["/api/orientation", ["GET", "POST"]],
-  ["/api/screenshot", ["GET"]],
+  ["/api/screenshot", ["POST"]],
 ]);
 
 /** Where the page's own files are: its stylesheets, its script and its icon, each a file the build staged (src/sim/emu-front.ts lists
@@ -50,6 +49,7 @@ export type Route =
   | { kind: "file"; path: string }
   | { kind: "devices" }
   | { kind: "serve-emu"; path: string }
+  | { kind: "emu-devices" }
   | { kind: "refused" }
   | { kind: "missing" };
 
@@ -65,6 +65,8 @@ export function route(method: string, url: string, serial: string): Route {
   if (p === "/") return method === "GET" ? { kind: "page" } : { kind: "refused" };
   if (p === "/api/devices") return method === "GET" ? { kind: "devices" } : { kind: "refused" };
   if (isClientFile(p)) return method === "GET" ? { kind: "file", path: p } : { kind: "refused" };
+  // serve-emu's own device list names every device adb lists, a phone on USB too: the front asks it and passes on the one emulator.
+  if (p === "/vendor/serve-emu/api/devices") return method === "GET" ? { kind: "emu-devices" } : { kind: "refused" };
   if (p === "/vendor/serve-emu" || p.startsWith("/vendor/serve-emu/")) {
     const rest = p.slice("/vendor/serve-emu".length) || "/";
     const methods = EMU_ROUTES.get(rest);
@@ -127,6 +129,16 @@ export function configurePage(html: string, serial: string): string | null {
   if (!isEmulatorSerial(serial)) return null;
   return html.replaceAll("{{singleDevice}}", serial).replaceAll("{{mount}}", "").replaceAll("{{platform}}", "android").replaceAll("{{transport}}", "h264")
     .replaceAll("{{hideSidebar}}", "true").replaceAll("{{hideBootDevice}}", "true");
+}
+
+/** serve-emu's device list (`{ ok, currentSerial, devices: [{ serial, … }] }`) cut to the one emulator the panel shows; null for anything
+    not of that shape. */
+export function oneDevice(answer: unknown, serial: string): { ok: true; currentSerial: string; devices: object[] } | null {
+  if (typeof answer !== "object" || answer === null) return null;
+  const devices = (answer as { devices?: unknown }).devices;
+  if (!Array.isArray(devices)) return null;
+  const mine = devices.filter((d): d is object => typeof d === "object" && d !== null && (d as { serial?: unknown }).serial === serial);
+  return { ok: true, currentSerial: serial, devices: mine.slice(0, 1) };
 }
 
 /** The device list the page reads, in the hub's shape: the one emulator, booted, with no 3D model (none is carried). */

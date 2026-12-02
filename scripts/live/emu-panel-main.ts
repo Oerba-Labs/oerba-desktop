@@ -20,7 +20,6 @@ import { avdId, describeAndroid } from "../../src/sim/android";
 import { openOnEmulator, readyEmulator, realAndroid, startedCount, stopStarted } from "../../src/sim/android-run";
 import { installAndroid, readSdk, type FetchBytes, type FetchManifest } from "../../src/sim/expogo-get";
 import { SIM_PARTITION, SimPanel } from "../../src/sim/panel";
-import { realRunner } from "../../src/sim/run";
 
 const avd = process.env["EMU_LIVE_AVD"] ?? "";
 const out = process.env["EMU_LIVE_OUT"] ?? "";
@@ -194,7 +193,7 @@ async function checks(panel: SimPanel, policy: NavPolicy): Promise<void> {
   const t2 = Date.now();
   const outcome = await openOnEmulator(port, realAndroid, {
     avd: ready.emulator.avd,
-    expo: { sdk: async (q) => (await readSdk(q, fetchManifest)) ?? 58, install: (s, a, b, progress, replacing) => installAndroid(s, a, b, { dir: path.join(out, "expo-go"), fetchFn: fetchBytes, run: realRunner }, progress, replacing) },
+    expo: { sdk: async (q) => (await readSdk(q, fetchManifest, "android")) ?? 58, install: (s, a, b, progress) => installAndroid(s, a, b, { dir: path.join(out, "expo-go"), fetchFn: fetchBytes, run: realAndroid.run }, progress) },
     said: (t) => { if (!/Downloading/.test(t) || said.length === 0 || !/Downloading/.test(said.at(-1) ?? "")) said.push(t); },
   });
   forward.close();

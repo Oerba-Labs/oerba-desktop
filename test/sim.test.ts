@@ -247,14 +247,14 @@ test("a second press while one runs is ignored; one after it finishes runs", asy
 
 // ---- the menu offers it on Metro's ports and on no web port -----------------------------------------------------------------
 
-test("the menu offers 'in iOS Simulator' on Metro's ports and on no web port", () => {
+test("the menu offers 'in Dev Panel' on Metro's ports and on no web port", () => {
   const now = parseNow({ owners: ["x"], machines: { m1: { state: { workspaces: [{ name: "demo", owner: "alice", status: "running" }] } } }, events: [], needs_you: [] }, { handle: "alice", github: "" })!;
   const menu = buildMenu({ inOerba: true, now, loginItem: false, paletteKey: true, chatKey: true, update: null, forwards: [{ id: "alice/demo:8081", owner: "alice", name: "demo", remote: 8081, local: 8082 }] });
   const labels = labelsOf(menu).map((l) => l.trim());
-  assert.ok(labels.includes("Open 8081 in iOS Simulator") && labels.includes("Open 19000 in iOS Simulator"), labels.join(" | "));
-  assert.equal(labels.filter((l) => l.includes("iOS Simulator")).length, 2, "not on a web port, nor 19006");
+  assert.ok(labels.includes("Open 8081 in Dev Panel") && labels.includes("Open 19000 in Dev Panel"), labels.join(" | "));
+  assert.equal(labels.filter((l) => /^Open [0-9]+ in Dev Panel$/.test(l)).length, 2, "not on a web port, nor 19006");
   const sub = menu.find((m) => m.label === "Workspaces")!.submenu![0]!.submenu!;
-  const item = sub.find((m) => m.label === "Open 8081 in iOS Simulator")!;
+  const item = sub.find((m) => m.label === "Open 8081 in Dev Panel")!;
   assert.deepEqual(item.action, { type: "simulator", owner: "alice", name: "demo", port: 8081 });
 });
 

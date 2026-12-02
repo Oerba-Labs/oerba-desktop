@@ -11,11 +11,12 @@
 
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
+import path from "node:path";
 import { findSdk, realDisk, type Disk } from "../devsetup/probe";
 import { avdLabel, emulatorArgs, emulators, expoGoVersion, EXPO_GO_PACKAGE, hasExpoGo, isEmulatorSerial, openArgs, opened, parseAdbDevices, parseAvdName, parseAvds, pickEmulator, reverseArgs, type AndroidOutcome, type Emulator } from "./android";
 import { isPort } from "./decide";
-import { EXPO_GO_BUILDS, planExpoGo, type Build, type Progress } from "./expogo";
-import { realRunner, type Runner } from "./run";
+import { EXPO_GO_BUILDS, parseVersion, planExpoGo, type Build, type Progress } from "./expogo";
+import { envRunner, realRunner, type Runner } from "./run";
 
 const QUICK = 15_000;
 /** How long a start may take, in one-second looks: an emulator's first start, with no snapshot, took 100 s on this Mac. */
@@ -36,9 +37,10 @@ export const realStarter: Starter = (file, args, env) => {
   } catch { return false; }
 };
 
-/** What the emulator is started with, built rather than inherited: the account's names and folders, a fixed PATH, the SDK as
+/** What the emulator, adb and the panel's helper are started with, built rather than inherited: the account's names and folders, a fixed PATH, the SDK as
     ANDROID_HOME and, where the person set one, their AVD folder. Nothing of the app's own environment passes but those, so no variable
-    of the app's reaches the emulator or adb (ANDROID_SERIAL, which would aim adb at another device, among them). */
+    of the app's reaches the emulator, adb or the helper (ANDROID_SERIAL, which would aim adb at another device, ANDROID_ADB_SERVER_PORT,
+    which would give the app's adb and the helper's different servers, and SERVE_EMU_SCRCPY_BASE_URL, among them). */
 export function androidEnv(from: Readonly<Record<string, string | undefined>>, sdkRoot: string): Record<string, string> {
   const env: Record<string, string> = { PATH: `${sdkRoot}/platform-tools:${sdkRoot}/emulator:/usr/bin:/bin:/usr/sbin:/sbin`, ANDROID_HOME: sdkRoot, NO_COLOR: "1" };
   for (const k of ["HOME", "TMPDIR", "USER", "LOGNAME"] as const) {
@@ -71,7 +73,9 @@ export async function findAndroidSdk(disk: Disk, home: string, env: Readonly<Rec
 }
 
 export const realAndroid: AndroidDeps = {
-  run: realRunner,
+  // adb and the emulator, each given the environment built for its SDK (two folders up from the program: platform-tools/adb,
+  // emulator/emulator).
+  run: envRunner((file) => androidEnv(process.env, path.dirname(path.dirname(file)))),
   start: realStarter,
   sdk: () => findAndroidSdk(realDisk, homedir(), process.env),
   env: process.env,
@@ -81,14 +85,14 @@ export const realAndroid: AndroidDeps = {
 /** What putting Expo Go into an emulator needs: the project's SDK, read through the forward, and the install of a carried APK. */
 export interface AndroidExpo {
   sdk(port: number): Promise<number | null>;
-  install(serial: string, adb: string, build: Build, progress: Progress, replacing: boolean): Promise<true | { why: string }>;
+  install(serial: string, adb: string, build: Build, progress: Progress): Promise<true | { why: string }>;
 }
 
 /** How the presence reaches Android: the app sets `expo` once it is ready; the self-test replaces both. */
 export const android: { deps: AndroidDeps; expo: AndroidExpo | null } = { deps: realAndroid, expo: null };
 
-/** The serials of the emulators this app started, this run: stopped when it quits (stopStarted). */
-const startedHere = new Set<string>();
+/** The emulators this app started, this run, by serial, with the AVD each was: stopped when it quits (stopStarted). */
+const startedHere = new Map<string, string>();
 
 /** The running emulators, by AVD: each serial adb lists online, and the AVD its console names. */
 async function runningAvds(run: Runner, sdk: AndroidSdk): Promise<Map<string, string>> {
@@ -114,15 +118,17 @@ export async function listEmulators(run: Runner, sdk: AndroidSdk): Promise<Emula
 export type ReadyEmulator =
   | { kind: "ready"; emulator: Emulator & { serial: string }; booted: boolean }
   | { kind: "no-sdk" | "no-emulator" | "failed" }
-  | { kind: "boot-failed"; name: string };
+  | { kind: "boot-failed" | "gone"; name: string };
 
-/** The emulator to use, running and booted: `avd` when the Mac still has it, else a running one, else the first listed, started with
-    no window and waited for until Android says its boot is complete. */
+/** The emulator to use, running and booted: `avd`, which must still be on the Mac (else "gone": another is never used in its place);
+    with none asked for, a running one, else the first listed; started with no window and waited for until Android says its boot is
+    complete. */
 export async function readyEmulator(d: AndroidDeps, avd: string | null): Promise<ReadyEmulator> {
   const sdk = await d.sdk();
   if (sdk === null) return { kind: "no-sdk" };
   const list = await listEmulators(d.run, sdk);
   if (list === null) return { kind: "failed" };
+  if (avd !== null && !list.some((e) => e.avd === avd)) return { kind: "gone", name: avdLabel(avd) };
   const pick = pickEmulator(list, avd);
   if (pick === null) return { kind: "no-emulator" };
   if (pick.serial !== null) return { kind: "ready", emulator: { ...pick, serial: pick.serial }, booted: false };
@@ -132,7 +138,7 @@ export async function readyEmulator(d: AndroidDeps, avd: string | null): Promise
     await d.sleep(1000);
     const serial = (await runningAvds(d.run, sdk)).get(pick.avd);
     if (serial === undefined) continue;
-    startedHere.add(serial);
+    startedHere.set(serial, pick.avd);
     const b = await d.run(sdk.adb, ["-s", serial, "shell", "getprop", "sys.boot_completed"], QUICK);
     if (b.code === 0 && b.stdout.trim() === "1") return { kind: "ready", emulator: { ...pick, serial }, booted: true };
   }
@@ -143,15 +149,19 @@ export async function readyEmulator(d: AndroidDeps, avd: string | null): Promise
 export const startedCount = (): number => startedHere.size;
 
 /** Stops the emulators this app started this run (`adb -s <serial> emu kill`, which saves its quick-boot state as closing its window
-    would): they have no window, so nothing else would. One the person started is let be. */
+    would): they have no window, so nothing else would. Each is asked its AVD first, and stopped only if it is still the one started
+    there: one the person started is let be, even at a serial one of the app's had before. */
 export async function stopStarted(d: AndroidDeps): Promise<number> {
   if (startedHere.size === 0) return 0;
   const sdk = await d.sdk();
   if (sdk === null) return 0;
   let stopped = 0;
-  for (const serial of [...startedHere]) {
+  for (const [serial, avd] of [...startedHere]) {
     startedHere.delete(serial);
-    if (isEmulatorSerial(serial) && (await d.run(sdk.adb, ["-s", serial, "emu", "kill"], QUICK)).code === 0) stopped++;
+    if (!isEmulatorSerial(serial)) continue;
+    const n = await d.run(sdk.adb, ["-s", serial, "emu", "avd", "name"], QUICK);
+    if (n.code !== 0 || parseAvdName(n.stdout) !== avd) continue;
+    if ((await d.run(sdk.adb, ["-s", serial, "emu", "kill"], QUICK)).code === 0) stopped++;
   }
   return stopped;
 }
@@ -163,7 +173,7 @@ export async function openOnEmulator(port: number, d: AndroidDeps, opts: { avd: 
   const sdk = await d.sdk();
   if (sdk === null) return { kind: "no-sdk" };
   const ready = await readyEmulator(d, opts.avd);
-  if (ready.kind === "boot-failed") return ready;
+  if (ready.kind === "boot-failed" || ready.kind === "gone") return ready;
   if (ready.kind !== "ready") return { kind: ready.kind };
   const { avd, serial, name } = ready.emulator;
   const rev = reverseArgs(serial, port);
@@ -185,9 +195,16 @@ export async function openOnEmulator(port: number, d: AndroidDeps, opts: { avd: 
     if (plan.kind === "missing") return { kind: "no-expo-go", name };
     if (plan.kind === "unknown-sdk") return { kind: "expo-go-unknown-sdk", name, sdk: plan.sdk, known: Object.keys(EXPO_GO_BUILDS).map(Number) };
     if (plan.kind === "install") {
+      // Android puts no older build over a newer, and Oerba does not uninstall the person's Expo Go (its sign-in and its list of projects
+      // with it) on the word of a workspace's manifest: the person is told, and does it.
+      const have = typeof installed === "string" ? parseVersion(installed) : null;
+      const want = parseVersion(plan.build.version);
+      if (have && want && (have[0]! > want[0]! || (have[0] === want[0] && (have[1]! > want[1]! || (have[1] === want[1] && have[2]! > want[2]!))))) {
+        return { kind: "expo-go-newer", name, have: installed as string, want: plan.build.version, sdk: plan.sdk };
+      }
       const say = opts.said ?? (() => undefined);
       say(plan.replacing && typeof installed === "string" ? `Putting Expo Go ${plan.sdk} into ${name}, in place of Expo Go ${installed}…` : `Putting Expo Go ${plan.sdk} into ${name}…`);
-      const done = await opts.expo.install(serial, sdk.adb, plan.build, (pc) => say(`Downloading Expo Go ${plan.sdk} for ${name}… ${pc}%`), plan.replacing);
+      const done = await opts.expo.install(serial, sdk.adb, plan.build, (pc) => say(`Downloading Expo Go ${plan.sdk} for ${name}… ${pc}%`));
       if (done !== true) return { kind: "expo-go-failed", name, why: done.why };
       say(`Opening the app in Expo Go ${plan.build.version}…`);
       put = plan.build.version;
@@ -197,6 +214,14 @@ export async function openOnEmulator(port: number, d: AndroidDeps, opts: { avd: 
   const r = o === null ? null : await d.run(sdk.adb, o, QUICK);
   if (r === null || r.code !== 0 || !opened(r.stdout)) return { kind: "open-failed", name };
   return { kind: "opened", avd, serial, name, booted: ready.booted, port, ...(put !== undefined ? { put } : {}) };
+}
+
+/** Quits Expo Go on each running emulator (`am force-stop`), for Forget Workspaces Allowed to Run, so that no workspace's app let run
+    before goes on running and reloading. Nothing else is stopped; none is started. */
+export async function quitExpoGoOnEmulators(d: AndroidDeps): Promise<void> {
+  const sdk = await d.sdk();
+  if (sdk === null) return;
+  for (const serial of (await runningAvds(d.run, sdk)).values()) await d.run(sdk.adb, ["-s", serial, "shell", "am", "force-stop", EXPO_GO_PACKAGE], QUICK);
 }
 
 /** The label of an emulator not listed (the panel's own fallback). */

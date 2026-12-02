@@ -329,8 +329,10 @@ app.whenReady().then(() => {
         return wc.mainFrame.executeJavaScript(playEventJs(word, game));
       }).catch(() => undefined);
   };
-  // Before a workspace's code first runs in the iOS Simulator, where it can read the Mac's files: the window shown first, so that a
-  // press from a notification never asks behind a hidden one. Not Now is the default and Escape's answer.
+  // Before a workspace's code first runs on this Mac's devices: in the iOS Simulator, where it can read the Mac's files, or an Android
+  // emulator (0.10.0); in either it reaches what this Mac reaches as the person. One question, whichever device, so one yes is kept
+  // for the workspace. The window shown first, so that a press from a notification never asks behind a hidden one. Not Now is the
+  // default and Escape's answer.
   consent.ask = async (owner, name) => {
     showWindow();
     if (!win || win.isDestroyed()) return false;
@@ -340,7 +342,7 @@ app.whenReady().then(() => {
       defaultId: 1,
       cancelId: 1,
       message: `Run ${name}'s code on this Mac?`,
-      detail: `Opening ${owner}/${name}'s app in the iOS Simulator runs its code on this Mac, as you. There it can read your files and send them anywhere: the simulator puts no wall around it. Open it only if you would run this workspace's code on this Mac yourself.\n\nYou are asked once for each workspace. Forget Workspaces Allowed in Simulator, in the menu bar item, asks again.`,
+      detail: `Opening ${owner}/${name}'s app in the iOS Simulator or an Android emulator runs its code on this Mac, as you. In either it reaches what this Mac reaches, as you: Oerba and your other workspaces, your tailnet, and what runs on this Mac. In the iOS Simulator it can also read your files and send them anywhere. Open it only if you would run this workspace's code on this Mac yourself.\n\nYou are asked once for each workspace. Forget Workspaces Allowed to Run, in the menu bar item, asks again.`,
     });
     return r.response === 0;
   };
@@ -364,8 +366,8 @@ app.whenReady().then(() => {
   };
   // And into an Android emulator (0.10.0): the APK, kept beside the iOS build, installed by the SDK's own adb.
   android.expo = {
-    sdk: (port) => readSdk(port, fetchManifest),
-    install: (serial, adb, build, progress, replacing) => installAndroid(serial, adb, build, { dir: path.join(app.getPath("userData"), "expo-go"), fetchFn: fetchBytes, run: android.deps.run }, progress, replacing),
+    sdk: (port) => readSdk(port, fetchManifest, "android"),
+    install: (serial, adb, build, progress) => installAndroid(serial, adb, build, { dir: path.join(app.getPath("userData"), "expo-go"), fetchFn: fetchBytes, run: android.deps.run }, progress),
   };
   // Set up a device (0.9.0): its checks, which only read, every few seconds while it is in sight; what it copies and opens.
   devSetup = new DevSetup({
@@ -380,7 +382,7 @@ app.whenReady().then(() => {
   });
   panel = new SimPanel(policy, SAFE, {
     window: () => win, relayout, choose: () => { void presence?.chooseDevice(); }, changed: () => { presence?.redraw(); tellPage(); },
-    refuse: () => (app.isPackaged && !app.isInApplicationsFolder() ? "Move Oerba to Applications, open it from there, and press Open in iOS Simulator again." : null),
+    refuse: () => (app.isPackaged && !app.isInApplicationsFolder() ? "Move Oerba to Applications, open it from there, and press Open in Dev Panel again." : null),
     browse: () => { void presence?.browse(); },
     ports: () => { void presence?.choosePort(); },
     deviceTab: () => { void presence?.deviceTab(); },
