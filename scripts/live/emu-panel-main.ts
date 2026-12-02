@@ -138,6 +138,8 @@ async function checks(panel: SimPanel, policy: NavPolicy): Promise<void> {
     await wait(2500);
     await click(0.5, 0.12);
     p.focus();
+    // What the page's own listeners see, said if the digits do not arrive.
+    await p.executeJavaScript(`window.__keys = []; window.addEventListener("keydown", (e) => window.__keys.push([e.key, e.code, document.activeElement && (document.activeElement.getAttribute("aria-label") || document.activeElement.tagName)].join(" ")), true); 0`);
     for (const ch of ["4", "2", "7"]) {
       p.sendInputEvent({ type: "keyDown", keyCode: ch });
       p.sendInputEvent({ type: "char", keyCode: ch });
@@ -147,7 +149,9 @@ async function checks(panel: SimPanel, policy: NavPolicy): Promise<void> {
     await wait(2000);
     screen("device-3.png");
     const xml = onScreen();
-    say(/text="[^"]*4[^"]*2[^"]*7[^"]*"/.test(xml), "keys typed in the panel reached the device: 427 is on the dial pad, device-3.png");
+    const typed = /text="[^"]*4[^"]*2[^"]*7[^"]*"/.test(xml);
+    if (!typed) console.log(`note the page saw these keys: ${((await p.executeJavaScript("window.__keys")) as string[]).join(" | ") || "none"}; it had the focus: ${String(await p.executeJavaScript("document.hasFocus()"))}`);
+    say(typed, "keys typed in the panel reached the device: 427 is on the dial pad, device-3.png");
     adb("shell", "input", "keyevent", "KEYCODE_HOME");
   }
   const jar = await session.fromPartition(SIM_PARTITION).cookies.get({});
