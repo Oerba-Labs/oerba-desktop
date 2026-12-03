@@ -85,9 +85,14 @@ export function pickEmulator(list: readonly Emulator[], preferred: string | null
 export const pickerEmulators = (list: readonly Emulator[]): Emulator[] => [...list.filter((e) => e.serial !== null), ...list.filter((e) => e.serial === null)];
 
 /** The words the emulator is started with: the AVD, and no window of its own, the panel showing it (as Device Hub is not opened for
-    the iOS Simulator), no boot animation, and no usage reports to Google. Null for a name that is not an AVD's. */
+    the iOS Simulator); the Mac's GPU, with ANGLE in the guest for the OpenGL ES 3.1 that recent Android asks for (0.10.1); no boot
+    animation, and no usage reports to Google. Null for a name that is not an AVD's.
+    With no window and nothing said of the GPU, the emulator draws on the CPU (SwiftShader): scrolling a list there was 68% janky
+    frames on 2 Dec 2026, and 0% this way. Not taken: a hidden window (`-qt-hide-window`), which draws on the GPU too, but makes the
+    emulator an app of its own in front, with a Dock icon, taking the focus from Oerba; `-gpu host` alone, OpenGL ES 3.0 only, a path
+    the emulator calls deprecated on macOS. */
 export function emulatorArgs(avd: unknown): string[] | null {
-  return isAvdName(avd) ? ["-avd", avd, "-no-window", "-no-boot-anim", "-no-metrics"] : null;
+  return isAvdName(avd) ? ["-avd", avd, "-no-window", "-gpu", "host", "-feature", "GuestAngle", "-no-boot-anim", "-no-metrics"] : null;
 }
 
 /** `adb -s <serial> reverse tcp:<port> tcp:<port>`: the emulator's own localhost:<port> reaches the Mac's, where the app's forward to the

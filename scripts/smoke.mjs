@@ -20,6 +20,8 @@ const oerba = createServer((req, res) => {
   if (req.method === "POST" && req.url === "/__now") { nowBody = second; res.writeHead(204).end(); return; }
   // The second answer again, with alice's workspace running: what waits and the deploys are the same, so nothing new is notified.
   if (req.method === "POST" && req.url === "/__now/running") { nowBody = { ...second, machines: base.machines }; res.writeHead(204).end(); return; }
+  // The same with alice's workspace stopped and bob's running: the dev panel in alice's room closes (0.10.1).
+  if (req.method === "POST" && req.url === "/__now/stopped") { nowBody = { ...second, machines: { m1: { state: { workspaces: [{ name: "demo", owner: "alice", status: "stopped" }, { name: "other", owner: "bob", status: "running" }] } } } }; res.writeHead(204).end(); return; }
   if (req.url === "/api/now") { res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(nowBody)); return; }
   if (req.url === "/api/who") {
     if (!open) { res.writeHead(503).end("not shared yet"); return; }

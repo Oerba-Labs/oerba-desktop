@@ -5,6 +5,21 @@
 import { clean, plainName } from "./text";
 
 export interface Workspace { owner: string; name: string; status: string }
+
+/** Whether On-Demand's status is one of a workspace started or on its way: its forwards are kept (src/relay/manager.ts) and its dev
+    panel left open. Any other (stopping, stopped, failed, deleting, …) ends both. */
+export const isStarted = (status: string): boolean => /^(running|starting|pending)$/.test(status);
+
+/** Whether the workspace the dev panel belongs to (`room`, `owner/name` in lower case, or null for none) has stopped, as this read of
+    /api/now says against the one before: listed and not started, or listed before and gone. A room of no workspace the person has
+    been told of (one of another's, or before the first read) is let be. */
+export function roomStopped(room: string | null, before: readonly Workspace[] | null, now: readonly Workspace[]): boolean {
+  if (room === null) return false;
+  const key = (w: Workspace): string => `${w.owner.toLowerCase()}/${w.name.toLowerCase()}`;
+  const w = now.find((x) => key(x) === room);
+  if (w) return !isStarted(w.status);
+  return before?.some((x) => key(x) === room) ?? false;
+}
 export interface Need { key: string; title: string }
 export interface DeployEvent { id: number; failed: boolean; subject: string; summary: string }
 

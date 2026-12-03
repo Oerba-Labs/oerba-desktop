@@ -79,7 +79,9 @@ const emu = (await import(pathToFileURL(path.join(root, "dist", "serve-emu.mjs")
   WebSocketServer: new (o: { noServer: true; maxPayload: number }) => Wss;
 };
 // scrcpy streams H.264 encoded on the device, so nothing encodes on the Mac (serve-emu's other source runs ffmpeg from the PATH).
-const router = emu.createRouter({ serial, streamMode: "scrcpy", sessionToken: token, streamSettings: { transport: "websocket" } });
+// Sixty frames a second, serve-emu's own command line's default (its router's is 30), which scrcpy's software encoder in the emulator
+// sustains at its default size cap of 1280 (0.10.1).
+const router = emu.createRouter({ serial, streamMode: "scrcpy", sessionToken: token, maxFps: 60, streamSettings: { transport: "websocket" } });
 const wss = new emu.WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 
 let port = 0;

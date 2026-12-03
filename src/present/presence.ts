@@ -11,7 +11,7 @@ import { badgeText, decide, freshMemory, Limiter, type Item, type Memory } from 
 import { approvedOpen, localAddress, WEB_PORTS } from "../policy/browser";
 import { workspaceRoute } from "./routes";
 import { clean } from "./text";
-import { parseNow, type NowModel } from "./now";
+import { parseNow, roomStopped, type NowModel, type Workspace } from "./now";
 import type { RelayManager } from "../relay/manager";
 import { describe, expoHint, METRO_PORTS, pickerGroups, runtimeLabel } from "../sim/decide";
 import { listDevices, OnePress, openInSimulator, quitExpoGo, readyDevice, simulator } from "../sim/run";
@@ -216,11 +216,23 @@ export class Presence {
     if (model === null) return;
     const { next, items } = decide(this.mem, model);
     this.mem = next;
+    const before = this.now;
     this.now = model;
     await this.d.relay.reconcile(model.workspaces);
+    await this.closeStopped(before?.workspaces ?? null, model.workspaces);
     await this.readPorts(model);
     for (const item of this.limiter.admit(items, Date.now())) sink.show(item, () => this.d.openRoute(item.route));
     app.dock?.setBadge(badgeText(model));
+    this.render();
+  }
+
+  /** The dev panel closed once the workspace it belongs to has stopped (0.10.1), by the rule that ends that workspace's forwards at
+      the same read: its app's Metro went with them. The device goes on (an emulator Oerba started still stops at quit). Not while a
+      press runs: the next read closes it. */
+  private async closeStopped(before: readonly Workspace[] | null, now: readonly Workspace[]): Promise<void> {
+    const panel = this.d.panel;
+    if (!panel?.isOpen() || this.simPress.running || !roomStopped(panel.room(), before, now)) return;
+    await this.simPress.run(async () => { if (panel.isOpen() && roomStopped(panel.room(), before, now)) await panel.close(); }).catch(() => undefined);
     this.render();
   }
 
@@ -655,8 +667,7 @@ export class Presence {
 
   /** Every workspace's yes to run on this Mac's devices let go (the menu's Forget item): each is asked again before it next opens there.
       What was let run is stopped with it: the panel closed (its helper with it) and Expo Go quit on each booted simulator and each
-      running emulator, so no
-      app let run before goes on running and reloading. The forwards stay, as Open on localhost uses them; Stop in the menu ends
+      running emulator, so no app let run before goes on running and reloading. The forwards stay, as Open on localhost uses them; Stop in the menu ends
       each. Waits for a press under way, so the stop is never dropped. */
   async forgetAllowed(): Promise<void> {
     this.forgets++;

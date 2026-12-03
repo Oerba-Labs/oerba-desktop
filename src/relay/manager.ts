@@ -3,6 +3,7 @@
 
 import { Forward, LIMITS } from "./forward";
 import { upstreamName, type Upstream } from "./rules";
+import { isStarted } from "../present/now";
 
 export interface ForwardInfo { id: string; owner: string; name: string; remote: number; local: number }
 export interface Started { owner: string; name: string; status: string }
@@ -10,7 +11,6 @@ export interface Started { owner: string; name: string; status: string }
 /** The ports the menu offers for a workspace: the ones a dev server usually has (web servers, Metro, Expo). */
 export const COMMON_PORTS: readonly number[] = [3000, 5173, 8000, 8080, 8081, 19000, 19006];   // web ports first, then Metro's and Expo's (policy/browser.ts)
 const MAX_FORWARDS = 16;
-const STARTED = /^(running|starting|pending)$/;
 
 export const forwardId = (owner: string, name: string, remote: number): string => `${owner.toLowerCase()}/${name.toLowerCase()}:${remote}`;
 
@@ -76,7 +76,7 @@ export class RelayManager {
 
   /** Called with each read of /api/now: a forward whose workspace is not among the started ones is stopped. */
   async reconcile(workspaces: readonly Started[]): Promise<void> {
-    const live = new Set(workspaces.filter((w) => STARTED.test(w.status)).map((w) => `${w.owner.toLowerCase()}/${w.name.toLowerCase()}`));
+    const live = new Set(workspaces.filter((w) => isStarted(w.status)).map((w) => `${w.owner.toLowerCase()}/${w.name.toLowerCase()}`));
     for (const r of [...this.running.values()]) {
       if (!live.has(`${r.info.owner.toLowerCase()}/${r.info.name.toLowerCase()}`)) await this.stop(r.info.id);
     }

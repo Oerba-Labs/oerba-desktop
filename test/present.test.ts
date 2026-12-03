@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseNow, type NowModel } from "../src/present/now";
+import { isStarted, parseNow, roomStopped, type NowModel } from "../src/present/now";
 import { badgeText, decide, freshMemory, Limiter, type Item } from "../src/present/notify";
 import { roomOf, safeRoute, workspaceRoute } from "../src/present/routes";
 import { buildMenu, labelsOf } from "../src/present/menu";
@@ -223,4 +223,19 @@ test("the room a page's address is at: Oerba's #/ws/<owner>/<name>, with or with
   assert.equal(at(workspaceRoute("bob", "x")!), "bob/x", "the app's own route reads back");
   for (const no of ["", "#/", "#/chat", "#/ws/alice", "#/ws/alice/demo/editor/x", "#/ws/al%ZZ/demo", "#/ws/alice_x/demo", "#/ws/alice/demo?x=1", "#/workspaces/card/alice/demo"]) assert.equal(at(no), null, no);
   assert.equal(roomOf("not a url"), null);
+});
+
+test("the dev panel closes when the workspace it belongs to stops, by the rule that ends its forwards (0.10.1)", () => {
+  for (const s of ["running", "starting", "pending"]) assert.ok(isStarted(s), s);
+  for (const s of ["stopping", "stopped", "failed", "deleting", "deleted", "", "Running"]) assert.ok(!isStarted(s), s);
+  const running = [{ owner: "Alice", name: "Demo", status: "running" }, { owner: "bob", name: "other", status: "running" }];
+  const stopped = [{ owner: "Alice", name: "Demo", status: "stopped" }, { owner: "bob", name: "other", status: "running" }];
+  assert.equal(roomStopped("alice/demo", running, running), false, "running: let be");
+  assert.equal(roomStopped("alice/demo", running, [{ owner: "alice", name: "demo", status: "starting" }]), false, "starting: let be");
+  assert.equal(roomStopped("alice/demo", running, stopped), true, "stopped: closed");
+  assert.equal(roomStopped("alice/demo", null, [{ owner: "alice", name: "demo", status: "stopping" }]), true, "stopping, on the first read too");
+  assert.equal(roomStopped("alice/demo", running, [running[1]!]), true, "listed before and gone");
+  assert.equal(roomStopped("alice/demo", null, [running[1]!]), false, "never listed: not the person's to judge");
+  assert.equal(roomStopped("carol/shared", running, stopped), false, "a room of no workspace of theirs");
+  assert.equal(roomStopped(null, running, stopped), false, "a panel of no room");
 });

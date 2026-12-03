@@ -62,7 +62,7 @@ test("the emulator used is the one asked for while the Mac has it, else a runnin
 });
 
 test("each program's words are fixed but an AVD, a serial and a port, each held to its shape", () => {
-  assert.deepEqual(emulatorArgs(AVD), ["-avd", AVD, "-no-window", "-no-boot-anim", "-no-metrics"]);
+  assert.deepEqual(emulatorArgs(AVD), ["-avd", AVD, "-no-window", "-gpu", "host", "-feature", "GuestAngle", "-no-boot-anim", "-no-metrics"]);
   assert.equal(emulatorArgs("-wipe-data"), null);
   assert.deepEqual(reverseArgs(SERIAL, 8081), ["-s", SERIAL, "reverse", "tcp:8081", "tcp:8081"]);
   assert.deepEqual(openArgs(SERIAL, 8081), ["-s", SERIAL, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "exp://127.0.0.1:8081", "host.exp.exponent"]);
@@ -166,7 +166,7 @@ test("an emulator already running is used as it is; one that is not is started w
   const before = startedCount();
   const b = await readyEmulator(t.deps, null);
   assert.equal(b.kind, "ready");
-  assert.deepEqual(t.started, [[SDK.emulator, "-avd", AVD, "-no-window", "-no-boot-anim", "-no-metrics", `PATH=${SDK.root}/platform-tools:${SDK.root}/emulator:/usr/bin:/bin:/usr/sbin:/sbin`, "ANDROID_SERIAL="]]);
+  assert.deepEqual(t.started, [[SDK.emulator, "-avd", AVD, "-no-window", "-gpu", "host", "-feature", "GuestAngle", "-no-boot-anim", "-no-metrics", `PATH=${SDK.root}/platform-tools:${SDK.root}/emulator:/usr/bin:/bin:/usr/sbin:/sbin`, "ANDROID_SERIAL="]]);
   assert.equal(t.calls.filter((c) => c.includes("getprop")).length, 3, "it waits for Android to say its boot is complete");
   assert.equal(startedCount(), before + 1);
   // Quitting stops the one this app started, and only it.

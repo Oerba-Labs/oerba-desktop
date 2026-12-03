@@ -86,6 +86,10 @@ async function checks(panel: SimPanel, policy: NavPolicy): Promise<void> {
   if (ready.kind !== "ready") { say(false, `the emulator is not ready: ${describeAndroid(ready.kind === "boot-failed" ? ready : { kind: "failed" }).body}`); return; }
   serial = ready.emulator.serial;
   say(true, `${ready.emulator.name} ${ready.booted ? `booted with no window in ${Math.round((Date.now() - t0) / 1000)} s` : "was running and was used"}, as ${serial}`);
+  // Started by this run, it draws on the Mac's GPU, not the CPU's SwiftShader (0.10.1); one already running was started with whatever.
+  const gles = (adb("shell", "dumpsys", "SurfaceFlinger").match(/^GLES: .*$/m)?.[0] ?? "").slice(0, 160);
+  if (ready.booted) say(gles !== "" && !/SwiftShader/i.test(gles) && /OpenGL ES 3\.[1-9]/.test(gles), `it draws on the Mac's GPU, OpenGL ES 3.1 or later: ${gles}`);
+  else console.log(`note it was running already, so how it draws is as it was started: ${gles}`);
   adb("shell", "input", "keyevent", "KEYCODE_HOME");
   await wait(1500);
 
@@ -115,6 +119,8 @@ async function checks(panel: SimPanel, policy: NavPolicy): Promise<void> {
   if (shot1 === null) console.log("note the Mac's screen is locked or the window is on no display: the panel's own picture is skipped");
   else say(shot1.length > 1000, "the preview drew, panel-1.png");
   say(scrcpyRunning(), "scrcpy's server runs on the device while the panel shows it");
+  const scrcpyArgs = adb("shell", "ps", "-A", "-o", "ARGS").split("\n").find((l) => l.includes("com.genymobile.scrcpy.Server")) ?? "";
+  say(/\bmax_fps=60\b/.test(scrcpyArgs), `  asked for 60 frames a second (${scrcpyArgs.match(/max_fps=\S+/)?.[0] ?? "no max_fps"})`);
   const visible = (await p.executeJavaScript("document.visibilityState")) as string;
   if (visible === "hidden") console.log("note the page is hidden, so taps and keys are skipped: run this again with the screen unlocked");
   else {

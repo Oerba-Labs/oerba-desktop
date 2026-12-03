@@ -459,6 +459,16 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("and closed, the page has its width", !panel.open && oerba.getBounds().width === W);
         await presence.toggleDevPanel();
         check("the menus' Dev Panel, pressed in a room, gives the panel to that room", panel.open && panel.room === "alice/demo" && !panel.aside, String(panel.room));
+        // 0.10.1: the panel closes with its workspace, by the rule that ends its forwards; a running one's is let be.
+        await presence.refresh();
+        check("a read with its workspace running leaves the panel open", panel.open && panel.room === "alice/demo", String(panel.room));
+        await fetch(`${h.policy.oerbaOrigin}/__now/stopped`, { method: "POST" });
+        await presence.refresh();
+        check("its workspace stopped, the panel closes at that read", !panel.open);
+        await fetch(`${h.policy.oerbaOrigin}/__now/running`, { method: "POST" });
+        await presence.refresh();
+        await presence.toggleDevPanel();
+        check("  and opens in its room again once the workspace runs", panel.open && panel.room === "alice/demo", String(panel.room));
         await presence.toggleDevPanel();
         await go("#/", false);
         await presence.toggleDevPanel();
