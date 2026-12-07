@@ -2,7 +2,7 @@
    no credential of the session's (no cookie, no stored login): both know the person by their tailnet address alone. */
 
 export interface PresentResponse { status: number; body: ReadableStream<Uint8Array> | null }
-export type PresentFetch = (url: string, init: { signal: AbortSignal; redirect: "manual"; credentials: "omit"; headers: Record<string, string> }) => Promise<PresentResponse>;
+export type PresentFetch = (url: string, init: { signal: AbortSignal; redirect: "manual"; credentials: "omit"; headers: Record<string, string>; method?: "POST"; body?: string }) => Promise<PresentResponse>;
 
 export async function getJsonObject(fetchFn: PresentFetch, url: string, timeoutMs = 8000, maxBytes = 2_000_000): Promise<Record<string, unknown> | null> {
   try {
@@ -23,5 +23,17 @@ export async function getJsonObject(fetchFn: PresentFetch, url: string, timeoutM
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
   } catch {
     return null;
+  }
+}
+
+/** A POST of a JSON body (0.12.0: the answer to a workspace's request, src/present/ask.ts), held as the GET is: a timeout, no
+    redirects, no credential of the session's. Whether it arrived: a 2xx. Its body is never read. */
+export async function postJson(fetchFn: PresentFetch, url: string, body: string, timeoutMs = 8000): Promise<boolean> {
+  try {
+    const res = await fetchFn(url, { method: "POST", body, signal: AbortSignal.timeout(timeoutMs), redirect: "manual", credentials: "omit", headers: { "content-type": "application/json" } });
+    await res.body?.cancel().catch(() => undefined);
+    return res.status >= 200 && res.status < 300;
+  } catch {
+    return false;
   }
 }

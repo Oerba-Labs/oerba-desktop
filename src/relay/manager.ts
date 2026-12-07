@@ -4,6 +4,7 @@
 import { Forward, LIMITS } from "./forward";
 import { upstreamName, type Upstream } from "./rules";
 import { isStarted } from "../present/now";
+import { ASK_PORT } from "../present/ask";
 
 export interface ForwardInfo { id: string; owner: string; name: string; remote: number; local: number }
 export interface Started { owner: string; name: string; status: string }
@@ -39,6 +40,9 @@ export class RelayManager {
   async tryStart(owner: string, name: string, remote: number): Promise<{ info: ForwardInfo; fresh: boolean } | { why: string }> {
     const host = upstreamName(remote, name, owner);
     if (host === null) return { why: "this workspace's name cannot be reached from here" };
+    // The asking port is the workspace's request to this app (src/present/ask.ts), never a dev server: a forward of it would let a
+    // page on this Mac answer the request in the person's place.
+    if (remote === ASK_PORT) return { why: "it is the port a workspace asks this app on, not a dev server" };
     const id = forwardId(owner, name, remote);
     const have = this.running.get(id);
     if (have) return { info: have.info, fresh: false };

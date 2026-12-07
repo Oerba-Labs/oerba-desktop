@@ -17,7 +17,7 @@ import { isOerbaPage } from "./policy/navigation";
 import { roomOf, safeRoute } from "./present/routes";
 import { OPEN_PALETTE_JS } from "./present/palette";
 import { LOOK_NOW_JS, LOOK_WAIT_MS, LOOK_WORLD, LookPace, lookNextJs, OWN_GROUND, OWN_LOOK, parseLook, sameLook, seenOf, type Look } from "./present/look";
-import { consent, Presence } from "./present/presence";
+import { agentAsk, consent, Presence } from "./present/presence";
 import { realEngine, Updater, type Engine } from "./update/updater";
 import type { Idle } from "./update/decide";
 import { UpdateWindow } from "./update/window";
@@ -346,6 +346,27 @@ app.whenReady().then(() => {
       detail: `Opening ${owner}/${name}'s app in the iOS Simulator or an Android emulator runs its code on this Mac, as you. In either it reaches what this Mac reaches, as you: Oerba and your other workspaces, your tailnet, and what runs on this Mac. In the iOS Simulator it can also read your files and send them anywhere. Open it only if you would run this workspace's code on this Mac yourself.\n\nYou are asked once for each workspace. Forget Workspaces Allowed to Run, in the menu bar item, asks again.`,
     });
     return r.response === 0;
+  };
+  // A workspace's request to open its app on an emulator (0.12.0; src/present/ask.ts): whoever asked, in which workspace, on which
+  // device. Where the workspace has no yes yet, the question carries the consent's own words, since Open runs its code; Always keeps
+  // that yes, and Open is this once. The window shown first, as for the consent. Not Now is the default and Escape's answer, so a
+  // request that arrives while the person types is never answered by a stray Return.
+  agentAsk.ask = async (by, owner, name, device, allowed) => {
+    showWindow();
+    if (!win || win.isDestroyed()) return "not-now";
+    const reaches = `Its code runs on this Mac, as you, and in the emulator it reaches what this Mac reaches, as you: Oerba and your other workspaces, your tailnet, and what runs on this Mac. Open it only if you would run this workspace's code on this Mac yourself.`;
+    const buttons = allowed ? ["Open", "Not Now"] : ["Open", "Always for This Workspace", "Not Now"];
+    const r = await dialog.showMessageBox(win, {
+      type: allowed ? "question" : "warning",
+      buttons,
+      defaultId: buttons.length - 1,
+      cancelId: buttons.length - 1,
+      message: `${by} in ${name} wants to open its app on ${device}`,
+      detail: allowed
+        ? `You have let ${owner}/${name} run on this Mac. Open takes Oerba to ${name} and opens its app in the dev panel.`
+        : `${reaches}\n\nOpen lets it run this once. Always for This Workspace keeps your yes for ${owner}/${name}, for its requests and your own presses, until you choose Forget Workspaces Allowed to Run in the menu bar item.`,
+    });
+    return r.response === 0 ? "open" : !allowed && r.response === 1 ? "always" : "not-now";
   };
   // Which device each workspace was last opened on, and the width each of the panel's tabs was dragged to: files of the app's own,
   // or, for the self-test, in a scratch folder, so that a run never touches the person's.

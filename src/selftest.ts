@@ -13,7 +13,8 @@ import type { RelayManager } from "./relay/manager";
 import type { Engine, Updater } from "./update/updater";
 import type { Idle } from "./update/decide";
 import type { UpdateWindow } from "./update/window";
-import { consent, sink } from "./present/presence";
+import { agentAsk, consent, sink } from "./present/presence";
+import { ASK_PORT } from "./present/ask";
 import type { Item } from "./present/notify";
 import { desktop, external, refusals, setRole } from "./shell/hardening";
 import { simulator, type Runner } from "./sim/run";
@@ -927,6 +928,103 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("the offer clicked after Metro stopped ran nothing", !!click && ran.length === 0, ran.join(" | "));
       } finally { simulator.run = realRun; }
       presence.ports = null;
+    }
+
+    // 4h'. A workspace's request to open its app (0.12.0), read from a stand-in for its asking port's door; the question and the press
+    // are recorders (4g'' proves a press on an emulator), so nothing reaches On-Demand or a device. Each request is asked about once;
+    // Open is this once and Always keeps the workspace's yes; with the yes it is still asked away from the workspace's page, and opened
+    // unasked at it with the panel free; Not now quietens the workspace; iOS is refused unasked; a request for a port Metro is not on
+    // fails; one of another shape is not read; and the asking port is offered nowhere.
+    {
+      await fetch(`${h.policy.oerbaOrigin}/__now/running`, { method: "POST" });
+      const realRun = simulator.run;
+      const realOpen = presence.openInSimulator;
+      const realIo = presence.askIo;
+      const realAsk = agentAsk.ask;
+      const panel = h.getPanel();
+      const opens: string[] = [];
+      const prompts: string[] = [];
+      const answers: Record<string, unknown>[] = [];
+      let reply: "open" | "always" | "not-now" = "open";
+      let request: Record<string, unknown> | null = null;
+      let ports = [3000, 8081, ASK_PORT];
+      const at = async (hash: string, room: string | null): Promise<void> => {
+        await oerba.webContents.executeJavaScript(`location.hash = ${JSON.stringify(hash)}; 1`);
+        await until(`the page at ${hash}`, () => (panel?.here ?? null) === room);
+      };
+      try {
+        // From no yes at all: Forget, its programs a stand-in that runs nothing.
+        simulator.run = async () => ({ code: 0, stdout: "" });
+        await presence.forgetAllowed();
+        presence.ports = async (owner, name) => (owner === "alice" && name === "demo" ? ports : null);
+        presence.askIo = { read: async () => request, answer: async (_o, _n, body) => { answers.push(JSON.parse(body) as Record<string, unknown>); return true; } };
+        agentAsk.ask = async (by, owner, name, device, allowed) => { prompts.push(`${by} ${owner}/${name} ${device} ${allowed}`); return reply; };
+        presence.openInSimulator = async (owner, name, port, udid, opts) => {
+          opens.push(`${owner}/${name}:${port} ${udid ?? "-"} ${opts?.platform ?? "-"} ${String(opts?.granted ?? "-")}`);
+          return { kind: "opened", device: "Selftest Phone" };
+        };
+        const ask = async (id: string, extra: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
+          request = { v: 1, id, ask: "open", platform: "android", port: 8081, by: "OpenCode", ...extra };
+          const n = answers.length;
+          await presence.refresh();
+          return await until(`the answer to ${id}`, () => answers[n], 5000);
+        };
+        await at("#/", null);
+        const p1 = prompts.length, o1 = opens.length;
+        const a1 = await ask("00000000000000a1");
+        check("a workspace's request with no yes is asked about, naming who asks and the workspace, and Open opens it on Android, this once",
+          prompts.length === p1 + 1 && prompts[p1]!.startsWith("OpenCode alice/demo ") && prompts[p1]!.endsWith(" false") && opens.slice(o1).join() === "alice/demo:8081 - android true"
+          && a1.answer === "opened" && a1.device === "Selftest Phone" && a1.id === "00000000000000a1" && a1.v === 1,
+          `${prompts.slice(p1).join(" | ")} || ${opens.slice(o1).join(" | ")} || ${JSON.stringify(a1)}`);
+        const a2 = await ask("00000000000000a2");
+        check("  and keeps no yes: the next request is asked about again", prompts.length === p1 + 2 && prompts.at(-1)!.endsWith(" false") && a2.answer === "opened", prompts.join(" | "));
+        const pSame = prompts.length, aSame = answers.length;
+        request = { v: 1, id: "00000000000000a2", ask: "open", platform: "android", port: 8081, by: "OpenCode" };
+        await presence.refresh();
+        await sleep(600);
+        check("a request already answered is never asked about again", prompts.length === pSame && answers.length === aSame, `${prompts.length - pSame} ${answers.length - aSame}`);
+        reply = "always";
+        const a3 = await ask("00000000000000a3");
+        reply = "open";
+        const p4 = prompts.length;
+        const a4 = await ask("00000000000000a4");
+        check("Always opens it and keeps the yes: away from the workspace's page it is still asked, offering no Always",
+          a3.answer === "opened" && prompts.length === p4 + 1 && prompts.at(-1)!.endsWith(" true") && a4.answer === "opened", `${JSON.stringify(a3)} ${prompts.slice(p4).join(" | ")}`);
+        if (panel?.open) await panel.close();
+        await at("#/ws/alice/demo", "alice/demo");
+        const p5 = prompts.length, o5 = opens.length;
+        const a5 = await ask("00000000000000a5");
+        check("  and at its page, the panel closed, it opens with no question, on the yes kept rather than a new one",
+          prompts.length === p5 && a5.answer === "opened" && opens.slice(o5).join() === "alice/demo:8081 - android false", `${prompts.slice(p5).join(" | ")} || ${opens.slice(o5).join(" | ")}`);
+        await at("#/", null);
+        reply = "not-now";
+        const p6 = prompts.length, o6 = opens.length;
+        const a6 = await ask("00000000000000a6");
+        const a7 = await ask("00000000000000a7");
+        check("Not now opens nothing, and quietens the workspace: its next request is declined with no question",
+          prompts.length === p6 + 1 && opens.length === o6 && a6.answer === "declined" && a7.answer === "declined" && /not now/i.test(String(a7.why)), `${JSON.stringify(a6)} ${JSON.stringify(a7)}`);
+        const a8 = await ask("00000000000000a8", { platform: "ios" });
+        check("a request for the iOS Simulator is refused with no question, saying why", prompts.length === p6 + 1 && a8.answer === "refused" && /iOS Simulator/.test(String(a8.why)), JSON.stringify(a8));
+        ports = [3000, ASK_PORT];
+        const a9 = await ask("00000000000000a9");
+        check("a request while Metro is not listening on its port fails, saying so", a9.answer === "failed" && /not listening/.test(String(a9.why)) && opens.length === o6, JSON.stringify(a9));
+        ports = [3000, 8081, ASK_PORT];
+        const nBad = answers.length, pBad = prompts.length;
+        request = { v: 1, id: "00000000000000b1", ask: "open", platform: "android", port: 3000, by: "OpenCode" };
+        await presence.refresh();
+        await sleep(600);
+        check("a request not of version 1's shape is not read, and nothing answers it", answers.length === nBad && prompts.length === pBad);
+        const labels = presence.labels();
+        check("the asking port is offered nowhere in the menu", !labels.some((l) => l.includes(String(ASK_PORT))) && labels.includes("    Open 8081 in Dev Panel"), labels.join(" | "));
+      } finally {
+        request = null;
+        presence.openInSimulator = realOpen;
+        presence.askIo = realIo;
+        agentAsk.ask = realAsk;
+        presence.ports = null;
+        presence.listening = new Map();
+        simulator.run = realRun;
+      }
     }
 
     // 4i. Set up a device (0.9.0). With no Xcode, Dev Panel shows Set up a device rather than a line; its checks ask fixed programs

@@ -6,7 +6,8 @@ import { app, globalShortcut, Menu, nativeImage, Notification, Tray, type MenuIt
 import path from "node:path";
 import { readWho } from "../setup/who";
 import { buildMenu, labelsOf, type Action, type MenuItem } from "./menu";
-import { getJsonObject, type PresentFetch } from "./fetch";
+import { getJsonObject, postJson, type PresentFetch } from "./fetch";
+import { answerBody, AskMemory, askUrl, ASK_PORT, MAX_ASK_BYTES, parseAsk, type Answer, type Ask } from "./ask";
 import { badgeText, decide, freshMemory, Limiter, type Item, type Memory } from "./notify";
 import { approvedOpen, localAddress, WEB_PORTS } from "../policy/browser";
 import { workspaceRoute } from "./routes";
@@ -106,6 +107,15 @@ export interface Deps {
     answer is no. The self-test replaces it with a recorder. */
 export const consent = { ask: async (_owner: string, _name: string): Promise<boolean> => false };
 
+/** The person's answer to a workspace's request to open its app on a device (0.12.0; src/present/ask.ts): Open, this once; Always for
+    this workspace, which is the once-per-workspace yes `consent` keeps; or Not now. `allowed` says the workspace has that yes already,
+    so the prompt offers no Always. main sets `ask` to its dialog; until it does, the answer is Not now. The self-test replaces it with
+    a recorder. */
+export const agentAsk = { ask: async (_by: string, _owner: string, _name: string, _device: string, _allowed: boolean): Promise<"open" | "always" | "not-now"> => "not-now" };
+
+/** How a press to open a workspace's app ended, for a caller that must say so: a workspace's request is answered with it. */
+export type OpenResult = { kind: "opened"; device: string } | { kind: "declined" } | { kind: "failed"; why: string } | { kind: "busy" };
+
 /** How the picker keys a device: a simulator's UUID in upper case (simctl's case varies), an emulator's id as it is (AVD names are
     case-sensitive). */
 const choiceKey = (id: string): string => (avdOf(id) !== null ? id : id.toUpperCase());
@@ -146,8 +156,27 @@ export class Presence {
   private hinted = false;
   /** Counts Forgets: a question answered after one was pressed while it was open is taken as Not Now. */
   private forgets = 0;
-  /** The ports each of the person's running workspaces is listening on, as On-Demand last said, by wsKey. */
+  /** The ports each of the person's running workspaces is listening on, as On-Demand last said, by wsKey; never the asking port. */
   listening = new Map<string, number[]>();
+  /** Workspaces' requests to open their apps (0.12.0): the ids seen and the Not nows, and whether one is being answered now (one at a
+      time; the others wait for a later cycle). */
+  private readonly asks = new AskMemory();
+  private asking = false;
+  /** The answers sent, newest last, at most twenty: the self-test reads them. */
+  answered: { owner: string; name: string; answer: Answer; device: string; why: string }[] = [];
+  /** How a workspace's request is read and answered: at its asking port's own door, as the person, by Deps' fetch, with the same
+      timeout and no redirects as the presence's other reads, and the request at most MAX_ASK_BYTES. Replaced only by the self-test,
+      so that a run never reaches On-Demand. */
+  askIo = {
+    read: (owner: string, name: string): Promise<Record<string, unknown> | null> => {
+      const url = askUrl(owner, name, "request");
+      return url === null ? Promise.resolve(null) : getJsonObject(this.d.fetchFn, url, 8000, MAX_ASK_BYTES);
+    },
+    answer: (owner: string, name: string, body: string): Promise<boolean> => {
+      const url = askUrl(owner, name, "answer");
+      return url === null ? Promise.resolve(false) : postJson(this.d.fetchFn, url, body);
+    },
+  };
   private portMem = freshPortMemory();
   /** When each workspace was last offered, and the offers' own budget: a workspace's code decides when Metro listens, so its offers
       never use the room of the notifications that matter (a deploy that failed, a thing that waits). */
@@ -251,12 +280,17 @@ export class Presence {
     const running = model.workspaces.filter((w) => w.status === "running").slice(0, 15);
     const readings: Reading[] = await Promise.all(running.map(async (w) => ({ owner: w.owner, name: w.name, ports: await reader(w.owner, w.name).catch(() => null) })));
     const listening = new Map<string, number[]>();
+    const asking: { owner: string; name: string }[] = [];
     for (const r of readings) {
       const k = wsKey(r.owner, r.name);
       const known = r.ports ?? this.listening.get(k);
-      if (known) listening.set(k, known);
+      if (r.ports?.includes(ASK_PORT)) asking.push({ owner: r.owner, name: r.name });
+      // The asking port is a request to this app, never a dev server: it is kept out of every list a forward or a page is chosen from.
+      if (known) listening.set(k, known.filter((p) => p !== ASK_PORT));
     }
     this.listening = listening;
+    // Not awaited: the person may take their time over the question, and the cycle goes on meanwhile.
+    if (asking.length > 0) void this.readAsks(asking).catch(() => undefined);
     const showing = this.d.panel?.context() ?? null;
     const earned = metroOffers(this.portMem, readings, (o) => showing !== null && wsKey(showing.owner, showing.name) === wsKey(o.owner, o.name) && showing.remote === o.port);
     this.portMem = earned.next;
@@ -271,6 +305,71 @@ export class Presence {
       return item;
     });
     for (const item of this.offerLimiter.admit(items, Date.now())) sink.show(item, clicks.get(item) ?? (() => this.d.openRoute(item.route)));
+  }
+
+  /** Reads the request of the first workspace asking that has one not seen before, and answers it; the rest wait for a later cycle. */
+  private async readAsks(asking: readonly { owner: string; name: string }[]): Promise<void> {
+    if (this.asking) return;
+    this.asking = true;
+    try {
+      for (const w of asking) {
+        const ask = parseAsk(await this.askIo.read(w.owner, w.name).catch(() => null));
+        if (ask === null || !this.asks.first(ask.id)) continue;
+        await this.answerAsk(w.owner, w.name, ask);
+        return;
+      }
+    } finally { this.asking = false; }
+  }
+
+  /** One request answered. Refused on iOS (an agent never opens the iOS Simulator, where a workspace's code reads this Mac's files)
+      and with no panel; failed where Metro is not listening on the port it names; declined with no question within the quiet time
+      after a Not now to that workspace. Opened with no question where the person has given the workspace their yes, Oerba's page is
+      at that workspace and the panel is free (closed, of no room, or that workspace's), so that nothing is taken from them; asked
+      everywhere else. Then the answer goes back to the workspace. */
+  private async answerAsk(owner: string, name: string, ask: Ask): Promise<void> {
+    const key = wsKey(owner, name);
+    const send = async (answer: Answer, device: string, why: string): Promise<void> => {
+      this.answered = [...this.answered, { owner, name, answer, device, why }].slice(-20);
+      await this.askIo.answer(owner, name, answerBody(ask.id, answer, device, why)).catch(() => false);
+    };
+    const panel = this.d.panel;
+    if (ask.platform === "ios") { await send("refused", "", "An agent never opens the iOS Simulator: a workspace's code there can read this Mac's files. Ask the person to open it."); return; }
+    if (!panel) { await send("refused", "", "This Oerba has no dev panel."); return; }
+    if (!this.listening.get(key)?.includes(ask.port)) { await send("failed", "", `Metro is not listening on ${ask.port} in ${name}: start it, then ask again.`); return; }
+    if (this.asks.quiet(key, Date.now())) { await send("declined", "", "The person said not now to this workspace a few minutes ago: do not ask again until they ask for it."); return; }
+    const device = this.androidDeviceName(owner, name);
+    const room = workspaceKey(owner, name);
+    const allowed = this.d.memory.isAllowed(owner, name);
+    const free = !panel.isOpen() || panel.room() === null || panel.room() === room;
+    const quietly = allowed && room !== null && panel.here() === room && free;
+    const forgets = this.forgets;
+    if (!quietly) {
+      const r = await agentAsk.ask(ask.by, owner, name, device, allowed);
+      if (r === "not-now") { this.asks.declined(key, Date.now()); await send("declined", device, "The person said not now."); return; }
+      if (r === "always" && this.forgets === forgets) { this.d.memory.allow(owner, name); this.render(); }
+    }
+    // A Forget pressed since (while the question was open, or before a quiet open) is the later word: nothing opens.
+    if (this.forgets !== forgets) { await send("declined", device, "The person took back every workspace's yes."); return; }
+    // The question may have stayed open a while: the workspace is held to what the last read says now.
+    if (!this.listening.get(key)?.includes(ask.port)) { await send("failed", device, `Metro stopped listening on ${ask.port} in ${name}.`); return; }
+    // An answer to the question is the person's yes for this press; a quiet open rests on the yes kept, asked again if Forget took it.
+    const out = await this.openInSimulator(owner, name, ask.port, null, { platform: "android", granted: !quietly });
+    if (out.kind === "opened") {
+      if (quietly) {
+        const item = { title: clean(`${ask.by} opened ${name}'s app`, 60), body: clean(`On ${out.device}, in the dev panel`, 120), route: workspaceRoute(owner, name) ?? "#/" };
+        for (const i of this.limiter.admit([item], Date.now())) sink.show(i, () => this.d.openRoute(i.route));
+      }
+      await send("opened", out.device, "");
+    } else if (out.kind === "declined") await send("declined", device, "The person said not now.");
+    else if (out.kind === "busy") await send("failed", device, "Oerba was opening another app on a device: ask again in a moment.");
+    else await send("failed", device, out.why);
+  }
+
+  /** The emulator a request would open on, as the question names it: the one the panel shows, if an emulator; else the one this
+      workspace was last opened on, or the Android tab last showed, if an emulator; else Android's own choice. */
+  private androidDeviceName(owner: string, name: string): string {
+    const fits = (r: { udid: string; name: string } | null | undefined): string | null => (r && platformOf(r.udid) === "android" ? r.name : null);
+    return fits(this.d.panel?.device()) ?? fits(this.d.memory.get(owner, name)) ?? fits(this.d.memory.getPanel("android")) ?? "an Android emulator";
   }
 
   /** An offer clicked, perhaps long after it was made (a notification stays in Notification Center): it opens the app only while
@@ -338,8 +437,8 @@ export class Presence {
 
   /** The press "Open in Dev Panel" on a Metro port: starts the forward if it is not running, then runs src/sim/'s sequence at the
       number the forward took, and says in one notification what it did. A press while one is running is ignored. Only the menu calls it. */
-  async openInSimulator(owner: string, name: string, port: number, udid: string | null = null): Promise<void> {
-    if (!METRO_PORTS.includes(port)) return;
+  async openInSimulator(owner: string, name: string, port: number, udid: string | null = null, opts: { platform?: Platform; granted?: boolean } = {}): Promise<OpenResult> {
+    if (!METRO_PORTS.includes(port)) return { kind: "failed", why: `${port} is not Metro's port` };
     const route = workspaceRoute(owner, name) ?? "#/";
     const say = (title: string, body: string): void => {
       for (const item of this.limiter.admit([{ title: clean(title, 60), body: clean(body, 200), route }], Date.now())) sink.show(item, () => this.d.openRoute(item.route));
@@ -347,19 +446,21 @@ export class Presence {
     // With the panel, it opens at once and says how it goes, and nothing is notified but the one tip: the panel is where it is seen.
     // Without it (an app that has none), notifications say it, as before the panel.
     const panel = this.d.panel;
-    await this.simPress.run(async () => {
+    const ran = await this.simPress.run(async (): Promise<OpenResult> => {
       // A name no forward takes is refused here, before the person is asked about a workspace that could not open anyway.
       if (upstreamName(port, name, owner) === null) {
         const why = `${name}'s ${port}: this workspace's name cannot be reached from here`;
         if (panel?.isOpen()) panel.say(clean(`Could not open ${why}.`, 120));
         else say("Could not open the port", why);
-        return;
+        return { kind: "failed", why: "this workspace's name cannot be reached from here" };
       }
       // The platform (0.11.0): the device asked for's; else the panel's, the tab shown or, on Browser, the one last shown; with no
       // panel, iOS, as before it. Then the device: the one asked for; else the one the panel shows, where the app is looked at; else
       // the one last used for this workspace, or last shown on that platform's tab, if it is that platform's; else that platform's own
       // choice (a booted iPhone or the newest; a running emulator or the first).
-      const platform: Platform = udid !== null ? platformOf(udid) : panel ? panel.platform() : "ios";
+      // A workspace's request (0.12.0) names Android, whatever the panel shows.
+      const platform: Platform = udid !== null ? platformOf(udid) : opts.platform ?? (panel ? panel.platform() : "ios");
+      if (platform === "android" && !panel) return { kind: "failed", why: "an emulator opens only in the dev panel" };
       const fits = (r: { udid: string; name: string } | null | undefined): { udid: string; name: string } | null => (r && platformOf(r.udid) === platform ? r : null);
       const pick = udid !== null ? { udid, name: this.choices.get(choiceKey(udid)) ?? null } : fits(panel?.device()) ?? fits(this.d.memory.get(owner, name)) ?? fits(this.d.memory.getPanel(platform));
       const preferred = pick?.udid ?? null;
@@ -370,10 +471,11 @@ export class Presence {
       // machine, whose connections still leave through this Mac) it reaches what the Mac reaches as the person. Asked once for each
       // workspace, whichever device, before any of it starts, the forward included. Not now opens nothing and says nothing; the next
       // press asks again.
-      if (!this.d.memory.isAllowed(owner, name)) {
+      // `granted`: the person has just said Open to a workspace's request, whose question says the same (src/main.ts, agentAsk).
+      if (!this.d.memory.isAllowed(owner, name) && !opts.granted) {
         const forgets = this.forgets;
         // Open after a Forget pressed while the question was open is not kept, and opens nothing: the later word wins.
-        if (!(await consent.ask(owner, name)) || this.forgets !== forgets) return;
+        if (!(await consent.ask(owner, name)) || this.forgets !== forgets) return { kind: "declined" };
         this.d.memory.allow(owner, name);
         this.render();
       }
@@ -394,13 +496,13 @@ export class Presence {
       if ("why" in f) {
         if (panel) panel.say(clean(`Could not open ${name}'s ${port}: ${f.why}.`, 120));
         else say("Could not open the port", `${name}'s ${port}: ${f.why}`);
-        return;
+        return { kind: "failed", why: f.why };
       }
-      if (panel && onAndroid) { await this.openOnAndroid(owner, name, port, f.info.local, avdOf(preferred), deviceName, panel, say); return; }
+      if (panel && onAndroid) return await this.openOnAndroid(owner, name, port, f.info.local, avdOf(preferred), deviceName, panel, say);
       // Expo Go is put in where the device has none for the project's SDK (0.9.0), the panel saying how it goes.
       const outcome = await openInSimulator(f.info.local, simulator.run, { window: !panel, udid: preferred, expo: simulator.expo, said: (t) => panel?.loading(clean(t, 120), deviceName) });
       // No Xcode, or no iPhone: the panel shows what is missing, step by step, rather than a line.
-      if (panel && (outcome.kind === "no-xcode" || outcome.kind === "no-iphone")) { panel.setup("ios"); return; }
+      if (panel && (outcome.kind === "no-xcode" || outcome.kind === "no-iphone")) { panel.setup("ios"); return { kind: "failed", why: "Xcode or an iPhone simulator is not set up on this Mac" }; }
       if (outcome.kind === "opened") {
         const seen = { udid: outcome.udid, name: clean(outcome.name, 60) || "iPhone" };
         this.d.memory.set(owner, name, seen);
@@ -414,14 +516,16 @@ export class Presence {
         const h = expoHint();
         say(h.title, h.body);
       }
+      return outcome.kind === "opened" ? { kind: "opened", device: clean(outcome.name, 60) || "iPhone" } : { kind: "failed", why: words.title };
     });
+    return ran.ran ? ran.value : { kind: "busy" };
   }
 
   /** An Android press (0.10.0), within the simulator press: the emulator ready, its localhost the forward's, Expo Go put in where it
       has none for the project's SDK, the app opened and shown in the panel. No SDK or no emulator shows Android's steps. */
-  private async openOnAndroid(owner: string, name: string, port: number, local: number, avd: string | null, deviceName: string | null, panel: PanelDeps, say: (title: string, body: string) => void): Promise<void> {
+  private async openOnAndroid(owner: string, name: string, port: number, local: number, avd: string | null, deviceName: string | null, panel: PanelDeps, say: (title: string, body: string) => void): Promise<OpenResult> {
     const outcome = await openOnEmulator(local, android.deps, { avd, expo: android.expo, said: (t) => panel.loading(clean(t, 120), deviceName) });
-    if (outcome.kind === "no-sdk" || outcome.kind === "no-emulator") { panel.setup("android"); return; }
+    if (outcome.kind === "no-sdk" || outcome.kind === "no-emulator") { panel.setup("android"); return { kind: "failed", why: "Android's emulator is not set up on this Mac" }; }
     if (outcome.kind === "opened") {
       const id = avdId(outcome.avd);
       if (id !== null) {
@@ -431,10 +535,11 @@ export class Presence {
         await panel.show(id, seen.name, { owner, name, remote: port }, outcome.serial);
       }
       if (!this.hinted) { this.hinted = true; const h = expoHint(); say(h.title, h.body); }
-      return;
+      return { kind: "opened", device: clean(outcome.name, 60) || "Android emulator" };
     }
     const words = describeAndroid(outcome);
     panel.say(clean(`${words.title}. ${words.body}`, 200));
+    return { kind: "failed", why: words.title };
   }
 
   /** An emulator alone, with no app: started if it must be (with no window; the panel shows it) and shown. Within the simulator press. */
