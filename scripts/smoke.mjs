@@ -78,8 +78,13 @@ const upstream = createServer((req, res) => {
 const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(s.address().port)));
 const [a, b, u] = [await listen(oerba), await listen(stranger), await listen(upstream)];
 
-const child = spawn(electron, [".", "--selftest", `--oerba-origin=http://127.0.0.1:${a}`, `--other-origin=http://127.0.0.1:${b}`, "--poll-ms=300", "--present-ms=400", `--relay-upstream=http://127.0.0.1:${u}`], { stdio: "inherit" });
-const killer = setTimeout(() => { console.log("smoke: killed after 120 s"); child.kill("SIGKILL"); }, 120_000);
+// Chromium's throttling of a hidden or covered window is turned off for the run: the self-test's window is shown behind whatever the
+// person is working in, and with the throttling on, a page there ran its timers and its resize late enough that the Expand check
+// ("the page across the window") and the theme's pacing failed on 6 Dec in three runs of four, on main as on the branch, and passed
+// every time with these two. What the run gives up is only the proof that the app behaves while Chromium throttles it, which none of
+// its checks is about. And the run may take three minutes: on a Mac busy with other builds it went past two.
+const child = spawn(electron, ["--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", ".", "--selftest", `--oerba-origin=http://127.0.0.1:${a}`, `--other-origin=http://127.0.0.1:${b}`, "--poll-ms=300", "--present-ms=400", `--relay-upstream=http://127.0.0.1:${u}`], { stdio: "inherit" });
+const killer = setTimeout(() => { console.log("smoke: killed after 180 s"); child.kill("SIGKILL"); }, 180_000);
 child.on("exit", (code) => {
   clearTimeout(killer);
   oerba.close(); stranger.close(); upstream.close();
