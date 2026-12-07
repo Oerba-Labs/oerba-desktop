@@ -31,7 +31,7 @@ export interface SetupHooks {
   show(bar: SetupBar): void;
   /** Takes it away: the panel shows its device again, or says why not. */
   hide(): void;
-  /** Whether Set up a device is in sight: the panel open on its Device tab, in its room, showing it. */
+  /** Whether Set up a device is in sight: the panel open on a platform's tab, in its room, showing it. */
   shown(): boolean;
   copy(text: string): void;
   open(target: OpenTarget): void;
@@ -73,7 +73,7 @@ export class DevSetup {
     void this.check();
   }
 
-  /** Seen again (the Device tab chosen, or the panel back in its room): checks at once, and goes on checking. */
+  /** Seen again (a platform's tab chosen, or the panel back in its room): checks at once, and goes on checking. */
   resume(): void { if (this.active && this.timer === null) void this.check(); }
 
   /** Takes it away and stops checking. */

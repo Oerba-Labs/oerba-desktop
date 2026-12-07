@@ -352,3 +352,11 @@ test("a press says when it begins and ends, a refused one saying nothing (0.11.0
   assert.deepEqual(heard, [true, false, true, false]);
   assert.deepEqual(inner, { ran: false });
 });
+
+test("a listener that fails never holds the press, so Forget's stop, which waits for it, still comes", async () => {
+  const press = new OnePress(() => { throw new Error("the bar's view went"); });
+  const first = await press.run(async () => 1);
+  assert.deepEqual(first, { ran: true, value: 1 });
+  assert.equal(press.running, false);
+  assert.deepEqual(await press.run(async () => 2), { ran: true, value: 2 });
+});

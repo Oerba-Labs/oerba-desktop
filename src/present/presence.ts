@@ -688,11 +688,15 @@ export class Presence {
     const written = this.d.memory.forgetAllowed();
     this.render();
     try {
-      while (this.simPress.running) await new Promise((r) => setTimeout(r, 100));
-      await this.simPress.run(async () => {
-        try { if (this.d.panel?.isOpen()) await this.d.panel.close(); }
-        finally { await quitExpoGo(simulator.run); await quitExpoGoOnEmulators(android.deps).catch(() => undefined); }
-      });
+      // A press that takes the slot first (a tab chosen in the gap, 0.11.0) is waited for in turn: the stop is never dropped.
+      for (;;) {
+        while (this.simPress.running) await new Promise((r) => setTimeout(r, 100));
+        const done = await this.simPress.run(async () => {
+          try { if (this.d.panel?.isOpen()) await this.d.panel.close(); }
+          finally { await quitExpoGo(simulator.run); await quitExpoGoOnEmulators(android.deps).catch(() => undefined); }
+        });
+        if (done.ran) break;
+      }
     } catch { /* the yes is let go whatever the stop met; the notice below still comes */ }
     this.render();
     if (!written) {

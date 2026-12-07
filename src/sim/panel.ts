@@ -17,7 +17,8 @@
    page and the panel, each tab keeping its own width, a double-click swapping it with an even split; and the Browser tab's Expand
    gives the panel the whole window. The grip and Expand are the bar's, whose messages are checked to come from it; the workspace's
    page in the Browser tab has no way to either.
-   Since 0.9.0 the Device tab shows Set up a device (src/devsetup/) where Xcode or a simulator is missing, or from the device picker:
+   Since 0.9.0 the Device tab (since 0.11.0 each platform's) shows Set up a device (src/devsetup/) where that platform's tools or a
+   device is missing, or from the device picker:
    the bar's own page, over the device, the device's picture hidden meanwhile. Its presses are the bar's, a word of a fixed list
    (src/devsetup/steps.ts, isSetupAction), handed to its controller.
    Since 0.10.0 the Device tab shows an Android emulator too (an id `avd:<name>`), drawn and driven by Expo's serve-emu behind Oerba's
@@ -174,7 +175,7 @@ export class SimPanel {
       else if (action === "open-link") this.web.openHeld();
       else if (action === "split") this.evenSplit();
       else if (action === "expand") this.expand(!this.split.expanded);
-      // Set up's words only while its screen is in sight: on the Device tab, the panel in its room. Out of sight it cannot be pressed.
+      // Set up's words only while its screen is in sight: on a platform's tab, the panel in its room. Out of sight it cannot be pressed.
       else if (isSetupAction(action)) { if (this.setupInSight) this.hooks.setup(action); }
       else if (typeof action === "string" && action.startsWith("size-")) {
         const size = SIZE_NAMES.find((n) => `size-${n}` === action);
@@ -237,7 +238,7 @@ export class SimPanel {
     this.ctx = null;
     this.dropPreview();
     this.layout();
-    void (emulator ? this.emu : this.server).stop();
+    void (emulator ? this.emu : this.server).stop().catch(() => undefined);
     this.put({ device: "", status: "", loading: false });
   }
 

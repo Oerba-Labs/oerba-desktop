@@ -23,6 +23,7 @@ import type { DevSetup } from "./devsetup/controller";
 import { mac } from "./devsetup/mac";
 import { clampWidth, DEVICE_WIDTH, evenWidth, GRIP, MIN_PANEL } from "./sim/split";
 import { WEB_BAR_HEIGHT } from "./sim/browse";
+import { BAR_HEIGHT } from "./sim/serve";
 
 export interface Hooks {
   config: Config;
@@ -307,6 +308,10 @@ export async function runSelftest(h: Hooks): Promise<void> {
         const c2 = calls.length;
         await presence.openInSimulator("alice", "demo", 8081);
         check("the next press for that workspace uses the device it was last opened on", calls.slice(c2).some((c) => opened(c, SIM2)), calls.slice(c2).join(" | "));
+        // Drawn as Oerba's room bar beside it (0.11.0): as tall, and set in Geist, its faces loaded from the app's own scheme past the
+        // bar's policy (a face the Mac has installed would say yes to document.fonts.check, so each face's own status is asked).
+        const look = String(await bar.executeJavaScript("document.fonts.ready.then(() => document.querySelector('header').offsetHeight + ',' + [...document.fonts].filter((f) => f.family.replace(/\"/g, '') === 'Geist' && f.status === 'loaded').map((f) => f.weight).sort().join(' '))"));
+        check("the bar is as tall as Oerba's room bar, and set in Geist, loaded from the app's own files", look.startsWith(`${BAR_HEIGHT},`) && look.split(",")[1]!.split(" ").length >= 2, look);
         const buttons = String(await bar.executeJavaScript("(document.getElementById('popout') === null) + ':' + [...document.querySelectorAll('button')].map((b) => b.id).join()"));
         check("the bar's buttons are its three tabs, the device, the Browser tab's, and Close, and no Pop out", buttons === "true:tab-ios,tab-android,tab-browser,device,port,held,expand,close,size-phone,size-tablet,size-desktop,size-fill,reload,devtools", buttons);
         check("no preview was made, and none may be loaded", h.policy.simOrigin === null && !webContents.getAllWebContents().some((w) => w.getURL().startsWith("http://127.0.0.1:3200")));

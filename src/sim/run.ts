@@ -151,7 +151,8 @@ export class OnePress {
   async run<T>(f: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
     if (this.busy) return { ran: false };
     this.busy = true;
-    this.changed(true);
-    try { return { ran: true, value: await f() }; } finally { this.busy = false; this.changed(false); }
+    // A listener that fails (the bar's view going as it is told) never holds the press, nor Forget's stop, which waits for it.
+    const tell = (on: boolean): void => { try { this.changed(on); } catch { /* the press goes on */ } };
+    try { tell(true); return { ran: true, value: await f() }; } finally { this.busy = false; tell(false); }
   }
 }
