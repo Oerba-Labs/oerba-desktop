@@ -31,7 +31,7 @@ export const MIN_ZOOM = 0.25;
 /** The bar's height in the Browser tab: its two rows, the tabs, the port, Expand and Close, then the four sizes, Reload and DevTools.
     Neither row wraps, and the self-test shows both fit at the panel's narrowest (MIN_PANEL, src/sim/split.ts), so the page's view,
     below them, never covers either. */
-export const WEB_BAR_HEIGHT = 68;
+export const WEB_BAR_HEIGHT = 80;   // 44 and 36 (0.11.0; static/simbar.css)
 
 export interface Rect { x: number; y: number; width: number; height: number }
 

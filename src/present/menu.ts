@@ -16,7 +16,7 @@ export type Action =
   | { type: "device"; udid: string }
   | { type: "web-port"; owner: string; name: string; port: number }
   | { type: "dev-panel" }
-  | { type: "setup" }
+  | { type: "setup"; view?: "ios" | "android" }
   | { type: "forget-allowed" }
   | { type: "stop"; id: string }
   | { type: "login"; checked: boolean }

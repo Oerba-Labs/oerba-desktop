@@ -118,16 +118,16 @@ test("with the panel, the sequence does not open Device Hub, and says which devi
   assert.ok(!calls.some((c) => c.startsWith("/usr/bin/open ")), calls.join("\n"));
 });
 
-test("the panel's bar offers its two tabs, the device and port buttons, the Browser tab's, the grip and Close: no Pop out, in its page, its script or its bridge (taken off in 0.5.2)", () => {
+test("the panel's bar offers its three tabs (0.11.0: iOS, Android and Browser), the device and port buttons, the Browser tab's, the grip and Close: no Pop out, in its page, its script or its bridge (taken off in 0.5.2)", () => {
   const page = readFileSync("static/simbar.html", "utf8");
-  assert.deepEqual([...page.matchAll(/<button\b[^>]*\bid="([^"]+)"/g)].map((m) => m[1]), ["tab-device", "tab-browser", "device", "port", "held", "expand", "close", "size-phone", "size-tablet", "size-desktop", "size-fill", "reload", "devtools"]);
+  assert.deepEqual([...page.matchAll(/<button\b[^>]*\bid="([^"]+)"/g)].map((m) => m[1]), ["tab-ios", "tab-android", "tab-browser", "device", "port", "held", "expand", "close", "size-phone", "size-tablet", "size-desktop", "size-fill", "reload", "devtools"]);
   assert.match(page, /<div id="grip" class="grip" role="separator" aria-orientation="vertical"/);
   // The bridge carries the bar's fixed words and no device or port: the pickers are made in the main process, from simctl's own list
   // and from what the workspace listens on.
   const preload = readFileSync("src/preload-simbar.ts", "utf8");
   // Set up a device's words (0.9.0) are let through only by isSetupAction, whose list is steps.ts's (test/devsetup.test.ts).
   assert.ok(/act: \(action: Action \| string\)/.test(preload) && /ACTIONS\.includes\(action\) \|\| isSetupAction\(action\) \? action : ""/.test(preload));
-  assert.match(preload, /const ACTIONS: readonly string\[\] = \["devices", "close", "tab-device", "tab-browser", "ports", "reload", "devtools", "size-phone", "size-tablet", "size-desktop", "size-fill", "open-link", "split", "expand"\];/);
+  assert.match(preload, /const ACTIONS: readonly string\[\] = \["devices", "close", "tab-ios", "tab-android", "tab-browser", "ports", "reload", "devtools", "size-phone", "size-tablet", "size-desktop", "size-fill", "open-link", "split", "expand"\];/);
   // The grip's drag carries a phase of four words and one number, and nothing else.
   assert.match(preload, /const PHASES: readonly string\[\] = \["start", "move", "end", "nudge"\];/);
   assert.match(preload, /if \(PHASES\.includes\(phase\) && typeof x === "number" && Number\.isFinite\(x\)\) ipcRenderer\.send\("simbar:resize", phase, x\);/);

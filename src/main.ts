@@ -31,6 +31,7 @@ import { getJsonObject } from "./present/fetch";
 import { SimPanel, type Tab } from "./sim/panel";
 import type { WebTarget } from "./sim/webview";
 import { DeviceMemory } from "./sim/remember";
+import { platformOf } from "./sim/android";
 import { SplitMemory } from "./sim/split";
 import { onDemandPorts, wsKey } from "./present/ports";
 import { DevSetup, type SetupView } from "./devsetup/controller";
@@ -377,7 +378,7 @@ app.whenReady().then(() => {
     shown: () => panel?.setupInSight ?? false,
     copy: (text) => mac.copy(text),
     open: (target) => mac.open(target),
-    startDevice: () => { void presence?.deviceTab(); },
+    startDevice: (platform) => { panel?.setTab(platform, true); void presence?.deviceTab(); },
     hasDevice: () => (panel?.device ?? null) !== null,
   });
   panel = new SimPanel(policy, SAFE, {
@@ -392,6 +393,9 @@ app.whenReady().then(() => {
     setupGone: () => devSetup?.forget(),
   }, splitMemory);
   const memory = new DeviceMemory(path.join(scratch ?? app.getPath("userData"), "devices.json"));
+  // The panel opens on the platform it last showed (0.11.0), so that a person who works on Android is not put on iOS at each start.
+  const lastShown = memory.getPanel();
+  if (lastShown) panel.setTab(platformOf(lastShown.udid), true);
   const devPanel = {
     show: (udid: string, name: string, ctx: { owner: string; name: string; remote: number } | null, serial?: string) => { showWindow(); return panel ? panel.show(udid, name, ctx, serial) : Promise.resolve(); },
     close: () => panel?.close() ?? Promise.resolve(),
@@ -405,7 +409,9 @@ app.whenReady().then(() => {
     here: () => panel?.here ?? null,
     belongTo: (room: string | null) => panel?.belongTo(room),
     adopt: (room: string | null) => panel?.adopt(room),
-    tab: () => panel?.tab ?? "device",
+    tab: () => panel?.tab ?? "ios",
+    platform: () => panel?.platform ?? "ios",
+    pressing: (on: boolean) => panel?.pressing(on),
     useTab: (tab: Tab) => panel?.setTab(tab, true),
     openWeb: () => { showWindow(); panel?.openWeb(); },
     browseKey: () => panel?.browseKey ?? null,

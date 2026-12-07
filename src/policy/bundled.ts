@@ -18,6 +18,10 @@ const FILES: Record<string, string> = {
   "/simbar/simbar.html": "text/html; charset=utf-8",
   "/simbar/simbar.css": "text/css; charset=utf-8",
   "/simbar/simbar.js": "text/javascript; charset=utf-8",
+  // Geist (0.11.0), the face Oerba's pages are set in, so that the dev panel's bar reads as the room bar beside it does.
+  "/simbar/fonts/Geist-Regular.woff2": "font/woff2",
+  "/simbar/fonts/Geist-Medium.woff2": "font/woff2",
+  "/simbar/fonts/Geist-SemiBold.woff2": "font/woff2",
 };
 
 /** The file (relative to the app's folder) and type for a request URL of the scheme, or null for anything not on the list. */

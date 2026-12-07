@@ -1,12 +1,20 @@
 /* The dev panel's bar. The values are Oerba's Quiet Slate tokens, copied from Oerba's own stylesheet, light and dark; since 0.7.2 the
-   bar wears the palette chosen in Oerba over them, set on :root by its script from what the main process read (src/present/look.ts). Geist is not bundled here; the system face stands in until the app ships fonts. */
+   bar wears the palette chosen in Oerba over them, set on :root by its script from what the main process read (src/present/look.ts).
+   Since 0.11.0 it is drawn as Oerba's room bar beside it is (fburl's static/oerba.css: .room-bar, .room-modes, .room-name; the owner:
+   "a similar styling on the top bar as it does on the Oerba workspace top bar, so it doesn't look awkward"): as tall, so that the
+   two rules meet in a line; its tabs the room's switch, a sunk track whose chosen segment is raised; its device button the room's
+   name; its other buttons Oerba's ghost buttons; and set in Geist, as Oerba is (static/fonts, with its licence). Oerba's --hover is
+   its --sunk in every theme, so the bar hovers in --sunk, and needs no colour Oerba's page does not give it. */
+@font-face { font-family: "Geist"; font-weight: 400; font-style: normal; font-display: swap; src: url("fonts/Geist-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Geist"; font-weight: 500; font-style: normal; font-display: swap; src: url("fonts/Geist-Medium.woff2") format("woff2"); }
+@font-face { font-family: "Geist"; font-weight: 600 700; font-style: normal; font-display: swap; src: url("fonts/Geist-SemiBold.woff2") format("woff2"); }
 :root {
   --ground: #F6F7F9;  --surface: #FFFFFF;  --sunk: #EEF0F3;  --rule: #E3E6EB;
   --ink: #12141A;  --ink2: #3A4150;  --muted: #596071;
   --accent: #3451D1;  --onacc: #FFFFFF;  --accent-soft: #E9EDFC;
   --done: #17703F;  --done-soft: #E6F4EC;
   --warn: #8A5200;  --warn-soft: #FCF0DA;
-  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --sans: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
   --radius: 6px;  --radius-lg: 10px;
 }
 @media (prefers-color-scheme: dark) {
@@ -21,7 +29,9 @@
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 body { margin: 0; background: var(--surface); color: var(--ink); font: 13px/1.4 var(--sans); -webkit-font-smoothing: antialiased; overflow: hidden; user-select: none; }
-header { height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--rule); }
+/* The room bar's measures: 44 tall, its row's things 6 apart. */
+header { height: 44px; display: flex; align-items: center; gap: 6px; padding: 0 10px 0 8px; border-bottom: 1px solid var(--rule); }
+.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 
 /* The grip (0.7.1): the panel's left edge, the whole height of the column, dragged to share the window with Oerba's page. Its rule is
    the panel's edge; a pill shows on hover, and while it has the keyboard. The rest of the bar sits to its right. Expanded, there is
@@ -34,48 +44,62 @@ body { padding-left: 6px; }
 body.dragging, body.dragging * { cursor: col-resize; }
 body.expanded { padding-left: 0; }
 body.expanded .grip { display: none; }
-.name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-button.device { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 55%; border-color: transparent; padding: 3px 6px; }
-.caret { color: var(--muted); font-size: 11px; }
-.app { flex: 1; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.status { flex: 1; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Every button is Oerba's small ghost button unless it is one of the others below: no border, the muted ink, the hover's ground. */
+button { font: 500 12px/1 var(--sans); cursor: pointer; height: 28px; padding: 0 10px; border: 1px solid transparent; border-radius: var(--radius); background: transparent; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+button:hover { background: var(--sunk); color: var(--ink); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+button:disabled { opacity: 0.45; cursor: default; }
+button:disabled:hover { background: transparent; color: var(--muted); }
+button[hidden] { display: none; }
+
+/* The tabs (0.7.0; since 0.11.0 iOS, Android and Browser): the room's switch, Overview, Chat and Code. */
+.tabs { flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: calc(var(--radius) + 2px); background: var(--sunk); }
+.tabs button { height: 28px; padding: 0 10px; border: 0; border-radius: var(--radius); background: none; color: var(--muted); font: 500 13px/1 var(--sans); }
+.tabs button:hover { background: none; color: var(--ink2); }
+.tabs button[aria-selected="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 14%, transparent); }
+.tabs button:disabled:hover { color: var(--muted); }
+
+/* The device and port buttons: the room's name, which opens its menu. */
+button.device { flex: 0 1 auto; gap: 7px; min-width: 0; max-width: 55%; height: 32px; padding: 0 8px; border: 0; background: none; color: var(--ink); font: 600 14px/1 var(--sans); }
+button.device:hover { background: var(--sunk); color: var(--ink); }
+button.device .chev { width: 12px; height: 12px; color: var(--muted); }
+.name { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.name.placeholder { color: var(--muted); font-weight: 500; }
+.app, .status { flex: 1; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* While the bar says something, it takes the app's place. */
 header.busy .app { display: none; }
 header:not(.busy) .status { display: none; }
-button { font: inherit; cursor: pointer; border-radius: var(--radius); border: 1px solid var(--rule); padding: 3px 10px; background: var(--surface); color: var(--ink); }
-button:hover { background: var(--sunk); }
-button.close { border-color: transparent; padding: 3px 8px; color: var(--ink2); margin-left: auto; }
-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-button:disabled { opacity: 0.45; cursor: default; }
-button:disabled:hover { background: var(--surface); }
+/* Close: the room's icon button, at the row's far right. */
+button.close { flex: none; width: 32px; height: 32px; padding: 0; justify-content: center; margin-left: auto; color: var(--ink2); }
+button.close .ic { width: 16px; height: 16px; }
 
-/* The two tabs (0.7.0), Device and Browser, at the bar's left; and the Browser tab's own row below the bar: its sizes, Reload and
-   DevTools. Each tab's pieces show on their own tab alone. */
-.tabs, .sizes { display: flex; flex: none; border: 1px solid var(--rule); border-radius: var(--radius); overflow: hidden; }
-.tabs button, .sizes button { border: 0; border-radius: 0; padding: 2px 8px; font-size: 12px; color: var(--ink2); background: var(--surface); }
-.tabs button + button, .sizes button + button { border-left: 1px solid var(--rule); }
-.tabs button[aria-selected="true"], .sizes button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+/* Each tab's pieces show on their own tab alone: a platform's device, or the Browser tab's port, its held link and Expand in the bar,
+   and its sizes, Reload and DevTools in a row of their own below it. */
 .for-device { display: contents; }
 .for-web { display: none; }
 body.web .for-device { display: none; }
 body.web header .for-web { display: contents; }
-nav { height: 32px; align-items: center; gap: 6px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--rule); }
+nav { height: 36px; align-items: center; gap: 6px; padding: 0 10px 0 8px; border-bottom: 1px solid var(--rule); }
 body.web nav.for-web { display: flex; }
-nav > button { font-size: 12px; padding: 1px 8px; }
-nav > button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-soft); }
+/* The sizes: the same track as the tabs, a step smaller. */
+.sizes { flex: none; display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: calc(var(--radius) + 2px); background: var(--sunk); }
+.sizes button { height: 24px; padding: 0 8px; border: 0; border-radius: var(--radius); background: none; color: var(--muted); font: 500 12px/1 var(--sans); }
+.sizes button:hover { background: none; color: var(--ink2); }
+.sizes button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 14%, transparent); }
+nav > button { height: 26px; }
+nav > button[aria-pressed="true"], button.expand[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
 .spacer { flex: 1; }
 .wstatus { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-button.held { flex: 0 0 auto; font-size: 12px; padding: 2px 8px; white-space: nowrap; }
-/* Expand sits by Close, the two of them the panel's own place in the window. */
-button.expand { flex: 0 0 auto; font-size: 12px; padding: 2px 8px; white-space: nowrap; }
-button.expand[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-soft); }
+button.held, button.expand { flex: 0 0 auto; }
 /* Narrow (the panel at its narrowest is 400), the rows draw closer, so that neither is clipped. */
 @media (max-width: 420px) {
-  header { gap: 6px; padding: 0 6px 0 8px; }
-  nav { gap: 4px; padding: 0 6px 0 8px; }
-  .sizes button, nav > button, button.expand, button.held { padding-left: 6px; padding-right: 6px; }
+  header { gap: 4px; padding: 0 6px; }
+  nav { gap: 4px; padding: 0 6px; }
+  .tabs button { padding: 0 8px; }
+  .sizes button { padding: 0 6px; }
+  nav > button, button.expand, button.held { padding: 0 6px; }
 }
-button[hidden] { display: none; }
 
 /* Below the bar, while the panel has no picture of the phone (it is starting, or could not, or serve-sim stopped), and on the
    Browser tab: this says what is under way, with a spinner while it is. The bar's view takes the column's whole height for its grip
@@ -87,18 +111,18 @@ body.loading .spin { display: block; }
 .note { margin: 0; max-width: 34ch; color: var(--ink2); font-size: 13px; line-height: 1.5; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; border-color: var(--accent-soft); border-top-color: var(--accent); } }
-body.filled main { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; height: calc(100% - 36px); padding: 24px; text-align: center; background: var(--ground); }
+body.filled main { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; height: calc(100% - 44px); padding: 24px; text-align: center; background: var(--ground); }
 body.filled header:not(.busy) .status, body.filled header .status { display: none; }
 body.filled header.busy .app { display: block; }
 /* On the Browser tab the bar fills the column behind the page, below its two rows: this is what shows while there is no page. */
-body.filled.web main { height: calc(100% - 68px); }
+body.filled.web main { height: calc(100% - 80px); }
 
-/* Set up a device (0.9.0): on the Device tab, below the bar, over the device (whose picture the main process hides meanwhile).
+/* Set up a device (0.9.0): on a platform's tab, below the bar, over the device (whose picture the main process hides meanwhile).
    The two platforms' cards, one platform's steps, or the prompt for the person's agent; it scrolls on its own. */
-.setuptitle { display: none; flex: 1; min-width: 0; color: var(--muted); }
+.setuptitle { display: none; flex: 1; min-width: 0; padding: 0 8px; color: var(--ink); font: 600 14px/1 var(--sans); }
 section.setup { display: none; }
 body.setting-up:not(.web) main { display: none; }
-body.setting-up:not(.web) .setup { display: flex; flex-direction: column; gap: 12px; height: calc(100% - 36px); overflow-y: auto; padding: 16px 18px 20px; background: var(--ground); }
+body.setting-up:not(.web) .setup { display: flex; flex-direction: column; gap: 12px; height: calc(100% - 44px); overflow-y: auto; padding: 16px 18px 20px; background: var(--ground); }
 body.setting-up:not(.web) header .device, body.setting-up:not(.web) header .app, body.setting-up:not(.web) header .status { display: none; }
 body.setting-up:not(.web) header .setuptitle { display: block; }
 .setup h1 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
@@ -107,7 +131,8 @@ body.setting-up:not(.web) header .setuptitle { display: block; }
 .setup .small { color: var(--muted); font-size: 12px; }
 .setup button.primary { background: var(--accent); border-color: var(--accent); color: var(--onacc); font-weight: 600; }
 .setup button.primary:hover { filter: brightness(1.08); background: var(--accent); }
-.setup button { min-height: 28px; }
+.setup button { height: auto; min-height: 28px; padding: 3px 10px; border-color: var(--rule); background: var(--surface); color: var(--ink); font: 500 13px/1.2 var(--sans); }
+.setup button:hover { background: var(--sunk); }
 .pcard { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 14px; border: 1px solid var(--rule); border-radius: var(--radius-lg); background: var(--surface); }
 .pcard.sunk { background: var(--sunk); border-color: transparent; }
 .phead { display: flex; align-items: center; gap: 8px; width: 100%; }

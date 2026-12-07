@@ -36,7 +36,7 @@ export interface SetupHooks {
   copy(text: string): void;
   open(target: OpenTarget): void;
   /** The panel starts a device (the room's app where its Metro listens), once iOS is ready. */
-  startDevice(): void;
+  startDevice(platform: "ios" | "android"): void;
   /** Whether the panel shows a device. */
   hasDevice(): boolean;
 }
@@ -103,7 +103,11 @@ export class DevSetup {
       this.draw();
     } else if (action === "setup-check") void this.check();
     else if (action === "setup-close") this.close();
-    else if (action === "setup-start") { if (this.facts && platformView("ios", this.facts).ready) { this.close(); this.hooks.startDevice(); } }
+    else if (action === "setup-start" || action === "setup-start-android") {
+      // Start, on a platform's card once it is ready (0.11.0: Android's too): that platform's tab, and its device.
+      const platform = action === "setup-start" ? "ios" : "android";
+      if (this.facts && platformView(platform, this.facts).ready) { this.close(); this.hooks.startDevice(platform); }
+    }
     else if (action === "setup-copy-agent") { if (this.facts) this.copy(agentPrompt(this.facts, this.agentFor), "agent"); }
     else if (action.startsWith("copy:") || action.startsWith("open:")) {
       const id = action.slice(5);

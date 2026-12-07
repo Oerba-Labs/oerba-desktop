@@ -142,13 +142,16 @@ export async function openInSimulator(port: number, run: Runner, opts: { window:
   return { kind: "opened", udid, name, booted: ready.booted, port, shown, ...(put !== undefined ? { put } : {}) };
 }
 
-/** One press at a time: a press while another runs is ignored (false). */
+/** One press at a time: a press while another runs is ignored (false). `changed` hears each press begin and end (0.11.0: the dev panel's
+    bar holds the other platform's tab while a device press runs). */
 export class OnePress {
   private busy = false;
+  constructor(private readonly changed: (busy: boolean) => void = () => undefined) {}
   get running(): boolean { return this.busy; }
   async run<T>(f: () => Promise<T>): Promise<{ ran: true; value: T } | { ran: false }> {
     if (this.busy) return { ran: false };
     this.busy = true;
-    try { return { ran: true, value: await f() }; } finally { this.busy = false; }
+    this.changed(true);
+    try { return { ran: true, value: await f() }; } finally { this.busy = false; this.changed(false); }
   }
 }

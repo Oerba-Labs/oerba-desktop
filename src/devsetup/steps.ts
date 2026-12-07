@@ -25,7 +25,7 @@ export const isStepId = (v: unknown): v is StepId => typeof v === "string" && (S
 
 /** The bar's words for Set up a device: a screen, Back, Check now, Start, the agent's prompt copied; or a step's command copied or its
     page or app opened, by the step's id. The main process takes no other. */
-export const SETUP_ACTIONS = ["setup-ios", "setup-android", "setup-agent", "setup-cards", "setup-close", "setup-check", "setup-copy-agent", "setup-start"] as const;
+export const SETUP_ACTIONS = ["setup-ios", "setup-android", "setup-agent", "setup-cards", "setup-close", "setup-check", "setup-copy-agent", "setup-start", "setup-start-android"] as const;
 export const isSetupAction = (v: unknown): v is string =>
   typeof v === "string" && ((SETUP_ACTIONS as readonly string[]).includes(v) || ((v.startsWith("copy:") || v.startsWith("open:")) && isStepId(v.slice(5))));
 

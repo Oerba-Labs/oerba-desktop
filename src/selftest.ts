@@ -287,7 +287,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("the bar names the device and the workspace's app", await bar.executeJavaScript("document.getElementById('name').textContent + '|' + document.getElementById('app').textContent") === "iPhone 17 Pro|demo · Metro 8081");
         const items = await presence.deviceMenu();
         const listed = (items ?? []).filter((m) => m.kind !== "separator").map((m) => `${m.label}${m.checked ? " (ticked)" : ""}`).join("|");
-        check("the picker lists the running device, ticked, then the others by runtime, and Set up devices… last", listed === "Running|iPhone 17 Pro  iOS 26.5 (ticked)|iOS 26.5|iPhone 17|Set up devices…", listed);
+        check("on iOS, the picker lists the running device, ticked, then the others by runtime, and Set up iOS… last", listed === "Running|iPhone 17 Pro  iOS 26.5 (ticked)|iOS 26.5|iPhone 17|Set up iOS…", listed);
         // The bar's button asks the main process for the picker; a stand-in answers here, since a real menu waits for a click.
         let asked = 0;
         const realChoose = presence.chooseDevice;
@@ -308,7 +308,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         await presence.openInSimulator("alice", "demo", 8081);
         check("the next press for that workspace uses the device it was last opened on", calls.slice(c2).some((c) => opened(c, SIM2)), calls.slice(c2).join(" | "));
         const buttons = String(await bar.executeJavaScript("(document.getElementById('popout') === null) + ':' + [...document.querySelectorAll('button')].map((b) => b.id).join()"));
-        check("the bar's buttons are its two tabs, the device, the Browser tab's, and Close, and no Pop out", buttons === "true:tab-device,tab-browser,device,port,held,expand,close,size-phone,size-tablet,size-desktop,size-fill,reload,devtools", buttons);
+        check("the bar's buttons are its three tabs, the device, the Browser tab's, and Close, and no Pop out", buttons === "true:tab-ios,tab-android,tab-browser,device,port,held,expand,close,size-phone,size-tablet,size-desktop,size-fill,reload,devtools", buttons);
         check("no preview was made, and none may be loaded", h.policy.simOrigin === null && !webContents.getAllWebContents().some((w) => w.getURL().startsWith("http://127.0.0.1:3200")));
         check("the bar has a bridge, and Oerba's page still has none", await bar.executeJavaScript("typeof window.oerbaSimbar === 'object'") === true && await oerba.webContents.executeJavaScript("typeof window.oerbaSimbar") === "undefined");
         await bar.executeJavaScript("document.getElementById('close').click(); 1");
@@ -476,10 +476,11 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("pressed outside any room, it belongs to none and follows the page", panel.open && panel.room === null && !panel.aside && oerba.getBounds().width === W - deviceW(W));
         await presence.toggleDevPanel();
         check("  and closes", !panel.open);
-        // 4g''. Android (0.10.0), against a stand-in SDK with one emulator running and a stand-in helper: the picker lists it after the
-        // simulators; choosing it shows it in the panel by the serial adb gave; a press asks first, as for the simulator (its code reaches
-        // what this Mac reaches as the person), Not Now running nothing on it, then opens the app there through the forward; and with
-        // no SDK, Android's steps show.
+        // 4g''. Android (0.10.0; its own tab since 0.11.0), against a stand-in SDK with one emulator running and a stand-in helper:
+        // each platform's picker lists its own; the bar's Android tab takes the simulator away and shows the emulator by the serial adb
+        // gave; a press asks first, as for the simulator (its code reaches what this Mac reaches as the person), Not Now running
+        // nothing on it, then opens the app there through the forward; while a press runs the other platform's tab waits; with no
+        // SDK, Android's steps show on its tab; and the iOS tab, chosen, shows a simulator again.
         {
           const AVD = "Selftest_Phone";
           const ID = `avd:${AVD}`;
@@ -514,16 +515,27 @@ export async function runSelftest(h: Hooks): Promise<void> {
           panel.emu = { running: null, alive: false, start: async (id, serial) => { emuStarted.push(`${id} ${serial ?? ""}`); return { why: "a stand-in starts nothing" }; }, stop: async () => undefined };
           try {
             await presence.toggleDevPanel();
-            const menu = ((await presence.deviceMenu()) ?? []).filter((m) => m.kind !== "separator").map((m) => m.label);
-            check("the picker lists the Mac's emulators after its simulators, the running one marked", menu.indexOf("Android") > menu.indexOf("iPhone 17") && menu.includes("Selftest Phone  running") && menu.at(-1) === "Set up devices…", menu.join(" | "));
+            const labels = async (): Promise<string[]> => ((await presence.deviceMenu()) ?? []).filter((m) => m.kind !== "separator").map((m) => m.label);
+            const iosMenu = await labels();
+            check("on iOS, the picker lists the Mac's simulators alone, and sets up iOS", panel.tab === "ios" && iosMenu.includes("iPhone 17") && !iosMenu.some((l) => l.startsWith("Selftest Phone")) && iosMenu.at(-1) === "Set up iOS…", iosMenu.join(" | "));
+            // The bar's own Android tab (0.11.0): the simulator's picture goes, and the Mac's running emulator is shown, by the serial adb gave.
+            const barA = await until("the panel's bar", () => webContents.getAllWebContents().find((w) => w.getURL() === h.policy.simbarUrl));
+            const simShown = panel.device;
+            await barA.executeJavaScript("document.getElementById('tab-android').click(); 1");
+            await until("the Android tab's emulator", () => panel.device === ID);
+            check("Android, chosen in the bar, takes the simulator away and shows the Mac's running emulator, starting none",
+              simShown === SIM && panel.tab === "android" && panel.device === ID && emuStarted.at(-1) === `${ID} ${SERIAL}` && booted.length === 0, `${String(simShown)} ${panel.tab} ${String(panel.device)} ${emuStarted.join()} ${booted.join()}`);
+            const androidMenu = await labels();
+            check("  and its picker lists the Mac's emulators alone, the running one marked, and sets up Android", androidMenu.join(" | ") === "Selftest Phone  running | Set up Android…", androidMenu.join(" | "));
+            const tabs = String(await barA.executeJavaScript("['ios','android','browser'].map((t) => document.getElementById('tab-' + t).getAttribute('aria-selected')).join()"));
+            check("  and the bar says Android is the tab shown", tabs === "false,true,false", tabs);
             await presence.pickDevice(ID);
-            check("an emulator chosen is shown in the panel by the serial adb gave, and none is started that runs already",
-              panel.device === ID && emuStarted.at(-1) === `${ID} ${SERIAL}` && booted.length === 0, `${String(panel.device)} ${emuStarted.join()} ${booted.join()}`);
+            check("an emulator chosen in its picker is shown, and none is started that runs already", panel.device === ID && emuStarted.at(-1) === `${ID} ${SERIAL}` && booted.length === 0, `${String(panel.device)} ${emuStarted.join()} ${booted.join()}`);
             consentAnswer = false;
             const asks = consentAsks.length;
             const a00 = adb.length;
             await presence.openInSimulator("carol", "fresh", 8081);
-            check("a press on the emulator for a workspace not yet allowed asks first, and Not Now runs nothing on it",
+            check("a press on the Android tab for a workspace not yet allowed asks first, and Not Now runs nothing on the emulator",
               consentAsks.slice(asks).join() === "carol/fresh" && adb.length === a00 && !h.getRelay().list().some((f) => f.owner === "carol"), `${consentAsks.slice(asks).join()} ${adb.slice(a00).join(" | ")}`);
             consentAnswer = true;
             const a0 = adb.length;
@@ -535,17 +547,25 @@ export async function runSelftest(h: Hooks): Promise<void> {
               `${consentAsks.slice(asks).join()} ${local} ${ran.join(" | ")}`);
             check("  and the panel shows the app on that emulator", panel.device === ID && panel.context?.name === "fresh" && emuStarted.at(-1) === `${ID} ${SERIAL}`, `${String(panel.device)} ${panel.context?.name}`);
             check("  and nothing was put in: Expo Go there is the SDK's", !ran.some((c) => c.includes(" install ")), ran.join(" | "));
+            // While a device press runs, the other platform's tab waits: the bar holds it, and the panel refuses it.
+            panel.pressing(true);
+            const held = await until("the iOS tab held", async () => (await barA.executeJavaScript("document.getElementById('tab-ios').disabled")) === true ? true : null);
+            panel.setTab("ios");
+            check("while a device press runs, the other platform's tab is held in the bar and refused", held === true && panel.tab === "android" && panel.device === ID, `${panel.tab} ${String(panel.device)}`);
+            panel.pressing(false);
             haveSdk = false;
             await presence.openInSimulator("carol", "fresh", 8081);
             await until("Android's steps", () => panel.status.setup?.view === "android");
-            check("with no Android SDK, a press on the emulator shows Android's steps", panel.status.setup?.view === "android");
-            // The panel's device back to a simulator, as the checks after these left it.
+            check("with no Android SDK, a press on the Android tab shows Android's steps there", panel.status.setup?.view === "android" && panel.tab === "android");
+            // iOS, chosen: Android's steps make way, and the iOS tab shows its own device again.
             haveSdk = true;
-            await presence.toggleDevPanel();
-            if (!panel.open) await presence.toggleDevPanel();
+            await barA.executeJavaScript("document.getElementById('tab-ios').click(); 1");
+            await until("the iOS tab's simulator", () => (panel.tab === "ios" && panel.device !== null && !panel.status.pressing ? true : null));
+            check("iOS, chosen, closes Android's steps and shows a simulator again", panel.status.setup === null && panel.device !== null && panel.device !== ID, `${String(panel.device)} ${panel.status.setup?.view}`);
+            // The panel's device back to the first simulator, as the checks after these left it.
             await presence.deviceMenu();
             await presence.pickDevice(SIM);
-            check("a simulator chosen after the emulator is shown", panel.device === SIM, String(panel.device));
+            check("a simulator chosen after the emulator is shown", panel.device === SIM && panel.tab === "ios", String(panel.device));
             await presence.toggleDevPanel();
           } finally {
             panel.emu = realEmu;
@@ -618,11 +638,11 @@ export async function runSelftest(h: Hooks): Promise<void> {
             check("at the panel's narrowest, neither of the bar's rows is clipped, and the two are the height the page is placed below", rows === `${MIN_PANEL},true,true,${WEB_BAR_HEIGHT}`, rows);
             await dragTo(sx);
             await until("the panel at its kept width again", () => panel.width(W) === target);
-            panel.setTab("device", true);
+            panel.setTab("ios", true);
             const deviceWidth = panel.width(W);
             const deviceOerba = ow();
             panel.setTab("browser", true);
-            check("the Device tab keeps its own width, and the Browser tab comes back at its kept one", deviceWidth === deviceW(W) && deviceOerba === W - deviceW(W) && panel.width(W) === target && ow() === W - target, `${deviceWidth} ${deviceOerba} ${panel.width(W)}`);
+            check("the iOS tab keeps a phone's width, and the Browser tab comes back at its kept one", deviceWidth === deviceW(W) && deviceOerba === W - deviceW(W) && panel.width(W) === target && ow() === W - target, `${deviceWidth} ${deviceOerba} ${panel.width(W)}`);
             await barW.executeJavaScript("document.getElementById('grip').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); 1");
             await until("an even split", () => panel.width(W) === evenWidth(W) && ow() === W - evenWidth(W));
             await barW.executeJavaScript("document.getElementById('grip').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); 1");
@@ -845,12 +865,12 @@ export async function runSelftest(h: Hooks): Promise<void> {
           await presence.toggleDevPanel();
           await until("the Browser tab's page again", () => panel.web.contents && !panel.web.contents.isLoading() ? panel.web.contents : null);
           check("Dev Panel, left on Browser, opened there on the port last shown, and started no simulator", panel.open && panel.tab === "browser" && panel.web.target?.remote === 5173 && started.length === s1 && calls.length === k1, calls.slice(k1).join(" | "));
-          // Device, chosen with no device shown, starts one (the stand-in, which starts nothing and says why).
+          // iOS, chosen with no device shown, starts one (the stand-in, which starts nothing and says why).
           presence.listening = new Map([["alice/demo", [5173]]]);
           const barW2 = await nextBar("the reopened panel's bar");
-          await barW2.executeJavaScript("document.getElementById('tab-device').click(); 1");
-          await until("a device started for the Device tab", () => started.length > s1);
-          check("Device, chosen with no device shown, starts one, and the page is hidden", panel.tab === "device" && started.length === s1 + 1 && !(panel.web as unknown as { view: WebContentsView | null }).view?.getVisible());
+          await barW2.executeJavaScript("document.getElementById('tab-ios').click(); 1");
+          await until("a device started for the iOS tab", () => started.length > s1);
+          check("iOS, chosen with no device shown, starts one, and the page is hidden", panel.tab === "ios" && started.length === s1 + 1 && !(panel.web as unknown as { view: WebContentsView | null }).view?.getVisible());
           await presence.toggleDevPanel();
           check("  and Dev Panel closes it", !panel.open);
           // Left on Browser for 5's links out, where presses reach the window.
@@ -920,13 +940,17 @@ export async function runSelftest(h: Hooks): Promise<void> {
       try {
         if (!panel || !setup) throw new Error("no panel or setup");
         if (panel.open) await panel.close();
-        panel.setTab("device", true);
+        panel.setTab("ios", true);
         await presence.toggleDevPanel(null);
         await until("Set up a device, checked", () => panel.status.setup !== null && panel.status.setup.checked !== "Checking…");
         const s0 = panel.status.setup;
-        check("no Xcode: the panel shows Set up a device on its cards, with no device, Xcode next", panel.open && s0?.view === "cards" && panel.device === null && s0.ios.next === "Xcode" && s0.ios.total === 4, JSON.stringify(s0?.ios.next));
+        check("no Xcode: the iOS tab shows iOS's steps of Set up a device, with no device, Xcode next", panel.open && panel.tab === "ios" && s0?.view === "ios" && panel.device === null && s0.ios.next === "Xcode" && s0.ios.total === 4, `${panel.tab} ${s0?.view} ${JSON.stringify(s0?.ios.next)}`);
         check("its checks asked xcode-select alone, which said no, and nothing more", ran.length > 0 && ran.every((c) => c === "/usr/bin/xcode-select -p"), ran.join(" | "));
         const bar = await until("the panel's bar", () => webContents.getAllWebContents().find((w) => w.getURL() === h.policy.simbarUrl));
+        // Its back link leads to the cards, both platforms and the agent's.
+        await until("the back link", async () => (await bar.executeJavaScript("!!document.querySelector('[data-act=\"setup-cards\"]')")) === true ? true : null);
+        await bar.executeJavaScript("document.querySelector('[data-act=\"setup-cards\"]').click(); 1");
+        await until("the cards", () => panel.status.setup?.view === "cards");
         const heading = await until("the bar's Set up", async () => String(await bar.executeJavaScript("document.querySelector('#setup h1')?.textContent ?? ''")) || null);
         const cards = Number(await bar.executeJavaScript("document.querySelectorAll('#setup .pcard').length"));
         const hidden = String(await bar.executeJavaScript("getComputedStyle(document.getElementById('device')).display + '|' + getComputedStyle(document.getElementById('body')).display"));
@@ -951,7 +975,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         const prompt = setupCopied[0] ?? "";
         check("Copy for your agent copied iOS's prompt, the person's own steps marked first", setupCopied.length === 1 && /^Set up this Mac/.test(prompt) && /\n1\. MINE: Xcode\./.test(prompt) && !/\nAndroid\n/.test(prompt) && /Never use sudo/.test(prompt), prompt.slice(0, 200));
         check("nothing else was copied or opened, and Start did nothing with iOS not ready", setupOpened.length === 1 && panel.open && setup.isActive && panel.device === null, `${setupOpened.join()} ${panel.device}`);
-        // On the Browser tab it is out of sight, and its checks pause; the Device tab again resumes them.
+        // On the Browser tab it is out of sight, and its checks pause; the iOS tab again resumes them.
         panel.setTab("browser", true);
         await sleep(300);
         const paused = ran.length;
@@ -960,9 +984,9 @@ export async function runSelftest(h: Hooks): Promise<void> {
         await sleep(5_600);
         check("out of sight, the checks paused", ran.length === paused, `${ran.length - paused} more`);
         check("out of sight, its words do nothing", panel.status.setup?.view === "agent" && setupCopied.length === 1, `${panel.status.setup?.view} ${setupCopied.length}`);
-        panel.setTab("device");
+        panel.setTab("ios");
         await until("the checks resumed", () => ran.length > paused);
-        check("back on Device, Set up a device is shown again, as it was left", panel.status.setup?.view === "agent");
+        check("back on iOS, Set up a device is shown again, as it was left", panel.status.setup?.view === "agent");
         await panel.close();
         check("closing the panel takes Set up a device with it", !panel.open && panel.status.setup === null && !setup.isActive);
         panel.setTab("browser", true);

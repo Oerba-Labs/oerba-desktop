@@ -1,6 +1,6 @@
-/* The dev panel's bar: its two tabs, Device and Browser (0.7.0); on Device, the device button (it asks the main process for the
-   device picker, which the main process makes from simctl's own list; no device is named from here), the workspace and app it
-   shows and what the panel is doing; on Browser, the port button (the main process makes its picker from what the workspace
+/* The dev panel's bar: its tabs, iOS, Android and Browser (0.7.0, Device and Browser; the platforms apart since 0.11.0); on a
+   platform's, the device button (it asks the main process for that platform's picker, which the main process makes from simctl's or
+   the SDK's own list; no device is named from here), the workspace and app it shows and what the panel is doing; on Browser, the port button (the main process makes its picker from what the workspace
    listens on; no port is named from here), a link out of the page held for a press (its host, the address in its title),
    the sizes, Reload, DevTools and Expand; and Close. Down its left edge, the grip (0.7.1), dragged to share the window with Oerba's
    page, double-clicked for an even split, or moved by the arrow keys; it says only where the pointer is, and the main process
@@ -8,11 +8,11 @@
 
 import { COMMAND_MAX } from "../devsetup/steps";
 
-type Tab = "device" | "browser";
+type Tab = "ios" | "android" | "browser";
 type Size = "phone" | "tablet" | "desktop" | "fill";
 interface WebState { label: string; size: Size; status: string; loading: boolean; shown: boolean; devtools: boolean; refused: number; held: string }
-interface BarState { device: string; app: string; status: string; loading: boolean; tab: Tab; web: Partial<WebState>; filled: boolean; expanded: boolean; look: unknown; setup: unknown }
-type Action = "devices" | "close" | "tab-device" | "tab-browser" | "ports" | "reload" | "devtools" | "size-phone" | "size-tablet" | "size-desktop" | "size-fill" | "open-link" | "split" | "expand";
+interface BarState { device: string; app: string; status: string; loading: boolean; tab: Tab; platform: "ios" | "android"; pressing: boolean; web: Partial<WebState>; filled: boolean; expanded: boolean; look: unknown; setup: unknown }
+type Action = "devices" | "close" | "tab-ios" | "tab-android" | "tab-browser" | "ports" | "reload" | "devtools" | "size-phone" | "size-tablet" | "size-desktop" | "size-fill" | "open-link" | "split" | "expand";
 // Set up a device (0.9.0), as the main process sends it (src/devsetup/controller.ts, SetupBar).
 interface SetupStep { id: string; title: string; detail: string; who: string; status: string; command: string | null; open: string | null; openLabel: string; ticks: string }
 interface SetupPlatform { platform: string; title: string; steps: SetupStep[]; done: number; total: number; ready: boolean; next: string | null }
@@ -47,7 +47,7 @@ function draw(raw: unknown): void {
   if (typeof raw !== "object" || raw === null) return;
   const s = raw as Partial<BarState>;
   const web = (typeof s.web === "object" && s.web !== null ? s.web : {}) as Partial<WebState>;
-  const tab: Tab = s.tab === "browser" ? "browser" : "device";
+  const tab: Tab = s.tab === "browser" || s.tab === "android" ? s.tab : "ios";
   wear(s.look);
   document.body.classList.toggle("web", tab === "browser");
   document.body.classList.toggle("filled", s.filled !== false);
@@ -56,10 +56,19 @@ function draw(raw: unknown): void {
   el("expand").textContent = expanded ? "Restore" : "Expand";
   el("expand").setAttribute("aria-pressed", String(expanded));
   el("expand").title = expanded ? "Bring Oerba's page back (\u21E7\u2318\u21A9, or Esc here)" : "Give the page the whole window (\u21E7\u2318\u21A9)";
-  el("tab-device").setAttribute("aria-selected", String(tab === "device"));
-  el("tab-browser").setAttribute("aria-selected", String(tab === "browser"));
+  for (const t of ["ios", "android", "browser"] as const) el(`tab-${t}`).setAttribute("aria-selected", String(tab === t));
+  // While a device starts, the other platform's tab waits for it (the main process refuses it meanwhile too).
+  const platform = s.platform === "android" ? "android" : "ios";
+  for (const p of ["ios", "android"] as const) {
+    const held = s.pressing === true && p !== platform;
+    (el(`tab-${p}`) as HTMLButtonElement).disabled = held;
+    el(`tab-${p}`).title = held ? "Wait for the device that is starting" : p === "ios" ? "iOS: a workspace's app on an iPhone simulator" : "Android: a workspace's app on an emulator";
+  }
 
-  if (typeof s.device === "string") el("name").textContent = s.device.slice(0, 60);
+  // The device's name, or, with none shown, what the button does.
+  const device = typeof s.device === "string" ? s.device.slice(0, 60) : "";
+  el("name").textContent = device !== "" ? device : tab === "android" ? "Choose an emulator" : "Choose a simulator";
+  el("name").classList.toggle("placeholder", device === "");
   el("app").textContent = typeof s.app === "string" ? s.app.slice(0, 80) : "";
   const said = typeof s.status === "string" ? s.status : "";
   el("status").textContent = said.slice(0, 120);
@@ -86,8 +95,8 @@ function draw(raw: unknown): void {
   heldEl.textContent = host === "" ? "" : `\u2197 ${host.length > 24 ? `\u2026${host.slice(-23)}` : host}`;
   heldEl.title = host === "" ? "" : `The page asked to open ${held.slice(0, 300)}. Press to open it in your browser.`;
 
-  // Set up a device, on the Device tab, while the main process says it is shown.
-  const setup = tab === "device" ? asSetup(s.setup) : null;
+  // Set up a device, on a platform's tab, while the main process says it is shown.
+  const setup = tab !== "browser" ? asSetup(s.setup) : null;
   // The body's class is not "setup": that is the section's own, which is hidden until the body says it is shown.
   document.body.classList.toggle("setting-up", setup !== null);
   if (setup) drawSetup(setup);
@@ -95,7 +104,7 @@ function draw(raw: unknown): void {
   // Below the bar, while there is no picture of the phone, or no page: what is under way, or why not, with a spinner while it is.
   const note = tab === "browser" ? (shown ? "" : webSaid) : said;
   el("note").textContent = note.slice(0, 240);
-  document.querySelector("header")?.classList.toggle("busy", tab === "device" && said !== "");
+  document.querySelector("header")?.classList.toggle("busy", tab !== "browser" && said !== "");
   document.body.classList.toggle("loading", tab === "browser" ? web.loading === true && !shown : s.loading === true);
 }
 
@@ -167,8 +176,8 @@ function cardsView(s: SetupBar): HTMLElement[] {
     for (let i = 0; i < p.total; i++) segs.append(h("span", i < p.done ? "seg on" : "seg"));
     card.append(head, segs);
     if (p.ready) {
-      card.append(h("p", "pnext", ios ? "Ready: an iPhone can run the workspace's app." : "Ready. Android in the dev panel comes in a later version of Oerba."));
-      if (ios && !s.back) card.append(act("Start an iPhone", "setup-start", "primary"));
+      card.append(h("p", "pnext", ios ? "Ready: an iPhone can run the workspace's app." : "Ready: an emulator can run the workspace's app."));
+      if (!s.back) card.append(act(ios ? "Start an iPhone" : "Start an emulator", ios ? "setup-start" : "setup-start-android", "primary"));
       else card.append(act("See the steps", ios ? "setup-ios" : "setup-android"));
     } else {
       card.append(h("p", "pnext", `Next: ${p.next ?? ""}`), act(p.done > 0 ? "Continue" : "Set up", ios ? "setup-ios" : "setup-android", "primary"));
@@ -261,7 +270,8 @@ if (bridge) {
   const on = (id: string, action: Action): void => { el(id).addEventListener("click", () => { void bridge.act(action); }); };
   on("device", "devices");
   on("close", "close");
-  on("tab-device", "tab-device");
+  on("tab-ios", "tab-ios");
+  on("tab-android", "tab-android");
   on("tab-browser", "tab-browser");
   on("port", "ports");
   on("reload", "reload");

@@ -22,7 +22,11 @@
    (src/devsetup/steps.ts, isSetupAction), handed to its controller.
    Since 0.10.0 the Device tab shows an Android emulator too (an id `avd:<name>`), drawn and driven by Expo's serve-emu behind Oerba's
    own front (src/sim/emu-front.ts, run by src/sim/emu-server.ts), in the same preview, role and session, at that front's origin. One
-   helper runs at a time: showing an emulator stops serve-sim, and showing a simulator stops the front. */
+   helper runs at a time: showing an emulator stops serve-sim, and showing a simulator stops the front.
+   Since 0.11.0 the bar's tabs are iOS, Android and Browser (the owner: "I want to be able to Choose Between iOS, Android and
+   Browser"), as Expo's own CLI offers i, a and w: each platform's tab shows that platform's device alone, the one its tab last showed,
+   and leaving it for the other platform takes its picture away and stops its helper, the device left running. While a device press
+   runs, the other platform's tab waits for it, so that no press lands on a tab it was not begun for. */
 
 import { BrowserWindow, ipcMain, session, WebContentsView, type IpcMainEvent, type IpcMainInvokeEvent, type Menu, type WebPreferences } from "electron";
 import path from "node:path";
@@ -32,9 +36,9 @@ import { SIZE_NAMES, WEB_BAR_HEIGHT } from "./browse";
 import { appLabel } from "./decide";
 import { workspaceKey } from "./remember";
 import { BAR_HEIGHT, previewRequestAllowed, previewUrl } from "./serve";
-import { clampWidth, columnWidth, dragWidth, GRIP, grabOffset, isExpandKey, LONG_NUDGE, MIN_PAGE, MIN_PANEL, NUDGE, SplitMemory, type SplitState } from "./split";
+import { clampWidth, columnWidth, dragWidth, GRIP, grabOffset, isExpandKey, LONG_NUDGE, MIN_PAGE, MIN_PANEL, NUDGE, SplitMemory, type SplitState, type SplitTab } from "./split";
 import { SimServer, type SimServing } from "./server";
-import { avdOf } from "./android";
+import { avdOf, platformOf, type Platform } from "./android";
 import { android } from "./android-run";
 import { EmuServer } from "./emu-server";
 import { freshWebState, PanelBrowser, type WebState, type WebTarget } from "./webview";
@@ -61,13 +65,14 @@ export interface PanelHooks {
   browse(): void;
   /** The bar's port button was pressed: the port picker is made (from what the workspace listens on) and popped. */
   ports(): void;
-  /** The Device tab was chosen while no device is shown: the presence starts one, with the room's app where its Metro listens. */
+  /** A platform's tab was chosen while no device of it is shown: the presence starts that platform's, with the room's app where its
+      Metro listens. */
   deviceTab(): void;
   /** The numbers a workspace's forwards took on this Mac now. */
   forwards(owner: string, name: string): number[];
   /** A press in Set up a device (0.9.0), one of isSetupAction's words: its controller's (src/devsetup/controller.ts). */
   setup(action: string): void;
-  /** Set up a device came into sight again (the Device tab chosen, the panel back in its room): its checks resume. */
+  /** Set up a device came into sight again (a platform's tab chosen, the panel back in its room): its checks resume. */
   setupSeen(): void;
   /** The panel closed: Set up a device stops. */
   setupGone(): void;
@@ -76,10 +81,15 @@ export interface PanelHooks {
 /** What the panel shows: a workspace's Metro port, by the workspace's owner and name and the port's number in the workspace. */
 export interface PanelContext { owner: string; name: string; remote: number }
 
-export type Tab = "device" | "browser";
+/** The bar's tabs (0.11.0): a platform's, its device; or Browser, a workspace's web page. */
+export type Tab = Platform | "browser";
 
 export interface BarState {
   device: string; app: string; status: string; loading: boolean; tab: Tab; web: WebState;
+  /** The platform shown, or last shown while on Browser: the one Open in Dev Panel opens on. */
+  platform: Platform;
+  /** Whether a device press runs (a device starting, an app opening): the other platform's tab waits for it. */
+  pressing: boolean;
   /** Whether the bar's view fills the column with nothing over it but the Browser tab's page: it then says what is under way below
       its rows; under the phone's picture it is a strip, and says it in its own row. */
   filled: boolean;
@@ -87,7 +97,7 @@ export interface BarState {
   expanded: boolean;
   /** Oerba's palette, which the bar wears (src/present/look.ts), or none: its own colours, following the app's scheme. */
   look: Palette | null;
-  /** Set up a device, while it is shown on the Device tab (0.9.0); null otherwise. */
+  /** Set up a device, while it is shown on a platform's tab (0.9.0); null otherwise. */
   setup: SetupBar | null;
 }
 
@@ -99,13 +109,17 @@ export class SimPanel {
   private preview: WebContentsView | null = null;
   private udid: string | null = null;
   private ctx: PanelContext | null = null;
-  private state: BarState = { device: "iPhone", app: "", status: "", loading: false, tab: "device", web: freshWebState(), filled: true, expanded: false, look: null, setup: null };
+  private state: BarState = { device: "", app: "", status: "", loading: false, tab: "ios", platform: "ios", pressing: false, web: freshWebState(), filled: true, expanded: false, look: null, setup: null };
   /** How the window is shared with Oerba's page (src/sim/split.ts): each tab's dragged width, its even split, and Expand. */
   private split: SplitState;
   /** Where in the grip a drag was taken, while one is under way. */
   private grabbed: number | null = null;
   /** The tab shown, kept when the panel closes: it opens on the tab it was left on, while the app runs. */
-  private tabNow: Tab = "device";
+  private tabNow: Tab = "ios";
+  /** The platform whose tab was shown last: Browser's way back, and where an app opened from Browser is seen. */
+  private lastPlatform: Platform = "ios";
+  /** Whether a device press runs (the presence's, src/sim/run.ts OnePress). */
+  private pressingNow = false;
   /** The Browser tab's page. */
   readonly web: PanelBrowser;
   /** Whether serve-sim's page has loaded in the preview: until it has, the bar fills the column and says what is happening. */
@@ -151,7 +165,8 @@ export class SimPanel {
       if (!from(e)) return;
       if (action === "close") await this.close();
       else if (action === "devices") this.hooks.choose();
-      else if (action === "tab-device") this.setTab("device");
+      else if (action === "tab-ios") this.setTab("ios");
+      else if (action === "tab-android") this.setTab("android");
       else if (action === "tab-browser") this.setTab("browser");
       else if (action === "ports") { if (this.tabNow === "browser" && !this.aside) this.hooks.ports(); }
       else if (action === "reload") this.web.reload();
@@ -171,26 +186,59 @@ export class SimPanel {
   /** The tab shown. */
   get tab(): Tab { return this.tabNow; }
 
+  /** The platform shown, or, on Browser, the one last shown. */
+  get platform(): Platform { return this.tabNow === "browser" ? this.lastPlatform : this.tabNow; }
+
+  /** Which of the split's two columns the tab is: both platforms' is a phone's (src/sim/split.ts). */
+  private get column(): SplitTab { return this.tabNow === "browser" ? "browser" : "device"; }
+
+  /** A device press began or ended: while one runs, the other platform's tab waits for it. */
+  pressing(on: boolean): void {
+    if (on === this.pressingNow) return;
+    this.pressingNow = on;
+    this.put({});
+  }
+
   /** The workspace the Browser tab is for: the panel's room, or, belonging to none, the room Oerba's page is at; null outside any. */
   get browseKey(): string | null { return this.roomKey ?? this.page; }
 
-  /** Shows a tab. Browser asks the presence for a page where it shows none; Device, where no device is shown (the panel was opened on
-      Browser), asks it to start one. `quiet`, the presence's own, asks nothing: it is under way already. */
+  /** Shows a tab. Browser asks the presence for a page where it shows none; a platform's, where none of its devices is shown, asks it
+      to start one, the other platform's device leaving the panel first. `quiet`, the presence's own, asks nothing: it is under way
+      already. The person's choice of the other platform waits while a device press runs. */
   setTab(tab: Tab, quiet = false): void {
     if (tab === this.tabNow) return;
+    if (!quiet && tab !== "browser" && tab !== this.lastPlatform && this.pressingNow) return;
     this.tabNow = tab;
-    // The Device tab never has the whole window: a phone needs none of it.
-    if (tab === "device") this.split = { ...this.split, expanded: false };
+    if (tab !== "browser") this.lastPlatform = tab;
+    // A platform's tab never has the whole window: a phone needs none of it.
+    if (tab !== "browser") this.split = { ...this.split, expanded: false };
     this.grabbed = null;
     // Closed, the tab is only remembered: the panel opens on it.
     if (!this.open) return;
-    // Each tab has its own width, so Oerba's page is laid out again with the panel.
+    if (tab !== "browser" && this.udid !== null && platformOf(this.udid) !== tab) this.leaveDevice();
+    // Each column has its own width, so Oerba's page is laid out again with the panel.
     this.hooks.relayout();
-    this.put({ tab });
+    this.put({});
     if (quiet || this.aside) return;
-    if (tab === "browser") { if (!this.web.target) this.hooks.browse(); }
-    else if (this.state.setup !== null) this.hooks.setupSeen();
-    else if (this.udid === null && !this.state.loading) this.hooks.deviceTab();
+    if (tab === "browser") { if (!this.web.target) this.hooks.browse(); return; }
+    const setup = this.state.setup;
+    if (setup !== null && (setup.view === tab || setup.view === "cards" || setup.view === "agent")) { this.hooks.setupSeen(); return; }
+    // The other platform's steps make way: this platform's device is started, or its own steps shown.
+    if (setup !== null) this.hooks.setup("setup-close");
+    // Back on the platform a press is starting a device for, that press shows it.
+    if (this.udid === null && !this.pressingNow) this.hooks.deviceTab();
+  }
+
+  /** The device shown leaves the panel for the other platform's tab: its picture goes and its helper stops; the device runs on, for
+      its tab to show again. */
+  private leaveDevice(): void {
+    const emulator = avdOf(this.udid) !== null;
+    this.udid = null;
+    this.ctx = null;
+    this.dropPreview();
+    this.layout();
+    void (emulator ? this.emu : this.server).stop();
+    this.put({ device: "", status: "", loading: false });
   }
 
   /** Opens the panel on the Browser tab, starting no simulator: what Dev Panel does when the panel was left on Browser. */
@@ -278,7 +326,7 @@ export class SimPanel {
 
   private settle(was: boolean): void {
     if (this.aside === was) return;
-    if (!this.aside && this.state.setup !== null && this.tabNow === "device") this.hooks.setupSeen();
+    if (!this.aside && this.state.setup !== null && this.tabNow !== "browser") this.hooks.setupSeen();
     // Stepping aside gives Oerba's page back the window, Expand or not.
     if (this.aside) this.unexpand();
     this.layout();
@@ -301,7 +349,7 @@ export class SimPanel {
 
   /** The width the panel takes from the window now: none while it is closed or stepped aside; its tab's own while it is open, the
       whole window while the Browser tab is expanded (src/sim/split.ts). */
-  width(windowWidth: number): number { return this.open && !this.aside ? columnWidth(windowWidth, this.tabNow, this.split) : 0; }
+  width(windowWidth: number): number { return this.open && !this.aside ? columnWidth(windowWidth, this.column, this.split) : 0; }
 
   /** Whether the Browser tab has the whole window. */
   get expanded(): boolean { return this.split.expanded; }
@@ -327,7 +375,7 @@ export class SimPanel {
   /** The grip double-clicked: the tab's column swaps between its own width and an even split. */
   private evenSplit(): void {
     if (this.split.expanded || this.aside) return;
-    const t = this.tabNow;
+    const t = this.column;
     this.split = { ...this.split, even: { ...this.split.even, [t]: !this.split.even[t] } };
     this.hooks.relayout();
   }
@@ -350,7 +398,7 @@ export class SimPanel {
       if (this.grabbed === null || (phase !== "move" && phase !== "end")) return;
       w = dragWidth(width, x - win.getContentBounds().x, this.grabbed);
     }
-    const t = this.tabNow;
+    const t = this.column;
     this.split = { ...this.split, kept: { ...this.split.kept, [t]: w }, even: { ...this.split.even, [t]: false } };
     this.hooks.relayout();
     if (phase !== "move") { this.grabbed = null; this.memory.keep(t, w); }
@@ -373,9 +421,11 @@ export class SimPanel {
     if (!win) return;
     this.udid = udid;
     this.ctx = ctx;
-    // An app's panel is its workspace's room's; with none, it stays where it was put (Presence, toggleDevPanel and adopt). An app
-    // opened is shown on the Device tab.
-    if (ctx) { this.belongTo(workspaceKey(ctx.owner, ctx.name)); this.setTab("device", true); }
+    // An app's panel is its workspace's room's; with none, it stays where it was put (Presence, toggleDevPanel and adopt). A device is
+    // shown on its platform's tab, an app opened from Browser included; a device alone, started while on Browser, waits there for it.
+    if (ctx) this.belongTo(workspaceKey(ctx.owner, ctx.name));
+    if (ctx || this.tabNow !== "browser") this.setTab(platformOf(udid), true);
+    else this.lastPlatform = platformOf(udid);
     // An app opened, or a device chosen, is what the person wants to see: Set up a device makes way for it.
     if (this.state.setup !== null) this.hooks.setup("setup-close");
     const idle = ctx ? "" : NO_APP;
@@ -496,13 +546,16 @@ export class SimPanel {
   /** Whether nothing but the Browser tab's page lies over the bar's view below its rows: on Browser, or before the phone's picture. */
   private get filled(): boolean { return this.tabNow === "browser" || this.state.setup !== null || !(this.preview !== null && this.previewReady); }
 
-  /** Shows Set up a device on the Device tab, over the device, whose picture is hidden meanwhile; opens the panel on the Device tab if
-      it is closed. Drawn again with each check. */
+  /** Shows Set up a device on a platform's tab, over the device, whose picture is hidden meanwhile: a platform's steps on its own tab,
+      the cards on the platform's tab shown or last shown; opens the panel there if it is closed. Drawn again with each check. */
   showSetup(bar: SetupBar): void {
     const win = this.hooks.window();
     if (!win) return;
-    if (!this.bar) this.tabNow = "device";
     const first = this.state.setup === null;
+    const p = bar.view === "ios" || bar.view === "android" ? bar.view : null;
+    // Only a new screen moves the tab: a check drawn again while the person is on Browser leaves them there.
+    if (p !== null && (first || this.state.setup?.view !== bar.view)) this.setTab(p, true);
+    else if (!this.bar && this.tabNow === "browser") this.setTab(this.lastPlatform, true);
     this.state = { ...this.state, setup: bar };
     this.openBar(win);
     if (first) this.layout();
@@ -517,8 +570,8 @@ export class SimPanel {
     this.put({});
   }
 
-  /** Whether Set up a device is in sight: open on the Device tab, in its room, showing it. */
-  get setupInSight(): boolean { return this.open && !this.aside && this.tabNow === "device" && this.state.setup !== null; }
+  /** Whether Set up a device is in sight: open on a platform's tab, in its room, showing it. */
+  get setupInSight(): boolean { return this.open && !this.aside && this.tabNow !== "browser" && this.state.setup !== null; }
 
   /** Says what the panel is doing (a device starting) or why it did not, in the bar. Nothing while it is closed. */
   say(s: Partial<BarState>): void {
@@ -585,7 +638,7 @@ export class SimPanel {
 
   /** Records what the bar says, the workspace and app always from the panel's context, and sends it to the bar if it is there. */
   private put(s: Partial<BarState>): void {
-    this.state = { ...this.state, ...s, app: this.ctx ? appLabel(this.ctx.name, this.ctx.remote) : "", tab: this.tabNow, web: { ...this.state.web, size: this.web.size }, filled: this.filled, expanded: this.split.expanded };
+    this.state = { ...this.state, ...s, app: this.ctx ? appLabel(this.ctx.name, this.ctx.remote) : "", tab: this.tabNow, platform: this.lastPlatform, pressing: this.pressingNow, web: { ...this.state.web, size: this.web.size }, filled: this.filled, expanded: this.split.expanded };
     if (this.bar && !this.bar.webContents.isDestroyed()) this.bar.webContents.send("simbar:state", this.state);
   }
 

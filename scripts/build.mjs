@@ -31,6 +31,8 @@ await build({ ...common, entryPoints: ["src/renderer/simbar.ts"], outfile: `${ou
 for (const [from, to] of [["setup.html", "setup/setup.html"], ["setup.css", "setup/setup.css"], ["update.html", "update/update.html"], ["update.css", "update/update.css"], ["simbar.html", "simbar/simbar.html"], ["simbar.css", "simbar/simbar.css"], ["trayTemplate.png", "trayTemplate.png"], ["trayTemplate@2x.png", "trayTemplate@2x.png"]]) {
   cpSync(`static/${from}`, `${out}/${to}`);
 }
+// Geist, for the dev panel's bar (0.11.0), with its licence (the SIL Open Font License asks that it go with every copy).
+cpSync("static/fonts", `${out}/simbar/fonts`, { recursive: true });
 
 if (packaged) {
   // The packaged app's own package.json: no dependencies (electron-updater is bundled into main.js), no scripts.

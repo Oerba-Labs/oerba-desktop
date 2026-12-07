@@ -342,3 +342,13 @@ test("Forget's stop quits Expo Go on each booted simulator, by its bundle id, an
   assert.equal(await quitExpoGo(noXcode.run), 0);
   assert.ok(!noXcode.calls.some((c) => c.includes("terminate")));
 });
+
+test("a press says when it begins and ends, a refused one saying nothing (0.11.0: the panel holds the other platform's tab meanwhile)", async () => {
+  const heard: boolean[] = [];
+  const press = new OnePress((on) => heard.push(on));
+  let inner: { ran: boolean } | null = null;
+  await press.run(async () => { inner = await press.run(async () => 1); });
+  await press.run(async () => { throw new Error("x"); }).catch(() => undefined);
+  assert.deepEqual(heard, [true, false, true, false]);
+  assert.deepEqual(inner, { ran: false });
+});

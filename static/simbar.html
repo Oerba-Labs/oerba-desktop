@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dev panel</title>
 <link rel="stylesheet" href="simbar.css">
@@ -11,22 +11,23 @@
 <div id="grip" class="grip" role="separator" aria-orientation="vertical" aria-label="Resize the dev panel" tabindex="0" title="Drag to resize. Double-click for an even split."></div>
 <header>
   <div class="tabs" role="tablist" aria-label="Dev panel">
-    <button id="tab-device" type="button" role="tab" aria-selected="true" title="The device: a workspace's app on a simulator">Device</button>
-    <button id="tab-browser" type="button" role="tab" aria-selected="false" title="The browser: a workspace's web page">Browser</button>
+    <button id="tab-ios" type="button" role="tab" aria-selected="true" title="iOS: a workspace's app on an iPhone simulator">iOS</button>
+    <button id="tab-android" type="button" role="tab" aria-selected="false" title="Android: a workspace's app on an emulator">Android</button>
+    <button id="tab-browser" type="button" role="tab" aria-selected="false" title="Browser: a workspace's web page">Browser</button>
   </div>
   <span class="for-device">
-    <button id="device" type="button" class="device" title="Choose a device" aria-haspopup="menu"><span id="name" class="name">iPhone</span><span class="caret" aria-hidden="true">&#x25BE;</span></button>
+    <button id="device" type="button" class="device" title="Choose a device" aria-haspopup="menu"><span id="name" class="name">Choose a simulator</span><svg class="ic chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
     <span id="app" class="app"></span>
     <span id="status" class="status"></span>
     <span class="setuptitle">Set up</span>
   </span>
   <span class="for-web">
-    <button id="port" type="button" class="device" title="Choose the workspace's port" aria-haspopup="menu"><span id="portname" class="name">Choose a port</span><span class="caret" aria-hidden="true">&#x25BE;</span></button>
+    <button id="port" type="button" class="device" title="Choose the workspace's port" aria-haspopup="menu"><span id="portname" class="name">Choose a port</span><svg class="ic chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></button>
     <span id="webstatus" class="wstatus"></span>
     <button id="held" type="button" class="held" hidden></button>
     <button id="expand" type="button" class="expand" aria-pressed="false" title="Give the page the whole window (&#x21E7;&#x2318;&#x21A9;)">Expand</button>
   </span>
-  <button id="close" type="button" class="close" aria-label="Close the dev panel" title="Close">&#x2715;</button>
+  <button id="close" type="button" class="close" aria-label="Close the dev panel" title="Close"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7M11.5 4.5l-7 7"/></svg></button>
 </header>
 <nav id="webbar" class="for-web" aria-label="Browser">
   <div class="sizes" role="group" aria-label="Size">

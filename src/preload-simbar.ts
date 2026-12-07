@@ -4,8 +4,8 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { isSetupAction } from "./devsetup/steps";
 
-type Action = "devices" | "close" | "tab-device" | "tab-browser" | "ports" | "reload" | "devtools" | "size-phone" | "size-tablet" | "size-desktop" | "size-fill" | "open-link" | "split" | "expand";
-const ACTIONS: readonly string[] = ["devices", "close", "tab-device", "tab-browser", "ports", "reload", "devtools", "size-phone", "size-tablet", "size-desktop", "size-fill", "open-link", "split", "expand"];
+type Action = "devices" | "close" | "tab-ios" | "tab-android" | "tab-browser" | "ports" | "reload" | "devtools" | "size-phone" | "size-tablet" | "size-desktop" | "size-fill" | "open-link" | "split" | "expand";
+const ACTIONS: readonly string[] = ["devices", "close", "tab-ios", "tab-android", "tab-browser", "ports", "reload", "devtools", "size-phone", "size-tablet", "size-desktop", "size-fill", "open-link", "split", "expand"];
 // The grip's drag (0.7.1): where in the grip it was taken, the pointer's place on the screen as it moves and where it was let go; or
 // an arrow key's step. A number alone goes with each.
 const PHASES: readonly string[] = ["start", "move", "end", "nudge"];

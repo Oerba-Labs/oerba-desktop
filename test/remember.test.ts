@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DeviceMemory, MAX_REMEMBERED, parseAllowed, parsePanelDevice, parseRemembered, serialiseRemembered, workspaceKey } from "../src/sim/remember";
+import { DeviceMemory, MAX_REMEMBERED, parseAllowed, parsePanelDevice, parsePlatformDevices, parseRemembered, serialiseRemembered, workspaceKey } from "../src/sim/remember";
 
 const A = "265CBECB-2CF9-4E96-A149-C2CAEFC1AE27";
 const B = "1ABFBD1E-2DB7-4466-827C-5D6B2FC49AC9";
@@ -113,4 +113,24 @@ test("a Forget whose file cannot be written says so, rather than letting the yes
   assert.equal(m.forgetAllowed(), false);
   assert.equal(m.isAllowed("alice", "demo"), false, "and let go in memory at once");
   assert.equal(new DeviceMemory(null).forgetAllowed(), true, "no file, nothing to fail");
+});
+
+test("each platform's tab keeps the device it last showed (0.11.0), held to its own platform, and a file from before has its one", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "oerba-remember-"));
+  const file = path.join(dir, "devices.json");
+  const m = new DeviceMemory(file);
+  m.setPanel({ udid: A, name: "iPhone 17 Pro" });
+  m.setPanel({ udid: "avd:Pixel_9", name: "Pixel 9" });
+  assert.deepEqual(m.getPanel(), { udid: "avd:Pixel_9", name: "Pixel 9" });
+  assert.deepEqual(m.getPanel("ios"), { udid: A, name: "iPhone 17 Pro" });
+  assert.deepEqual(m.getPanel("android"), { udid: "avd:Pixel_9", name: "Pixel 9" });
+  // Read back by a new run.
+  const again = new DeviceMemory(file);
+  assert.deepEqual([again.getPanel("ios"), again.getPanel("android")], [{ udid: A, name: "iPhone 17 Pro" }, { udid: "avd:Pixel_9", name: "Pixel 9" }]);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).platforms, { ios: { udid: A, name: "iPhone 17 Pro" }, android: { udid: "avd:Pixel_9", name: "Pixel 9" } });
+  // A device under the other platform's name is left out, and a file from before 0.11.0 gives its one device to its own platform.
+  assert.deepEqual(parsePlatformDevices(JSON.stringify({ platforms: { ios: { udid: "avd:Pixel_9", name: "x" }, android: { udid: A, name: "x" } } })), { ios: null, android: null });
+  assert.deepEqual(parsePlatformDevices(JSON.stringify({ panel: { udid: "avd:Pixel_9", name: "Pixel 9" } })), { ios: null, android: { udid: "avd:Pixel_9", name: "Pixel 9" } });
+  assert.deepEqual(parsePlatformDevices(JSON.stringify({ panel: { udid: B, name: "iPhone 16" }, platforms: { ios: { udid: A, name: "iPhone 17 Pro" } } })), { ios: { udid: A, name: "iPhone 17 Pro" }, android: null });
+  for (const junk of ["", "not json", "null", '{"platforms":[]}']) assert.deepEqual(parsePlatformDevices(junk), { ios: null, android: null }, junk);
 });

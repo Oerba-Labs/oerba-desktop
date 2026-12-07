@@ -1,5 +1,6 @@
 /* Which device each workspace was last opened on, so that the next press, or the offer when its Metro starts, uses that device; and
-   which device the dev panel last showed, which the panel opened on its own shows again; and which workspaces the person has let run
+   which device the dev panel last showed, which the panel opened on its own shows again, and since 0.11.0 the last of each platform,
+   which that platform's tab shows again; and which workspaces the person has let run
    in the iOS Simulator (0.6.3), each asked once, since there a workspace's code can read the Mac's files (SECURITY.md).
    Kept in one small file of the app's own (devices.json in its data folder, mode 0600), read and written whole, and held to its
    shape on the way in and out: at most MAX_REMEMBERED workspaces, each named `owner/workspace` in On-Demand's strict shape, each
@@ -9,7 +10,7 @@
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { isDeviceId } from "./android";
+import { isDeviceId, platformOf, type Platform } from "./android";
 
 export interface Remembered { udid: string; name: string }
 
@@ -50,6 +51,26 @@ export function parsePanelDevice(text: string): Remembered | null {
   return isDeviceId(udid) && typeof name === "string" && NAME.test(name) ? { udid, name } : null;
 }
 
+/** The device the dev panel last showed of each platform (0.11.0), from the file's `platforms`, each held to the same shape and to its
+    own platform; a file from before 0.11.0 has none, and its one device is its own platform's last. */
+export function parsePlatformDevices(text: string): Record<Platform, Remembered | null> {
+  const out: Record<Platform, Remembered | null> = { ios: null, android: null };
+  let root: unknown;
+  try { root = JSON.parse(text); } catch { return out; }
+  const each = typeof root === "object" && root !== null ? (root as { platforms?: unknown }).platforms : null;
+  if (typeof each === "object" && each !== null) {
+    for (const p of ["ios", "android"] as const) {
+      const e = (each as Record<string, unknown>)[p];
+      if (typeof e !== "object" || e === null) continue;
+      const { udid, name } = e as Record<string, unknown>;
+      if (isDeviceId(udid) && platformOf(udid) === p && typeof name === "string" && NAME.test(name)) out[p] = { udid, name };
+    }
+  }
+  const last = parsePanelDevice(text);
+  if (last && out[platformOf(last.udid)] === null) out[platformOf(last.udid)] = last;
+  return out;
+}
+
 /** The workspaces the person has let run in the iOS Simulator, from the file's text, held to the key's shape; oldest first. */
 export function parseAllowed(text: string): string[] {
   let root: unknown;
@@ -61,14 +82,17 @@ export function parseAllowed(text: string): string[] {
   return [...out];
 }
 
-export const serialiseRemembered = (m: ReadonlyMap<string, Remembered>, panel: Remembered | null = null, allowed: Iterable<string> = []): string => {
+export const serialiseRemembered = (m: ReadonlyMap<string, Remembered>, panel: Remembered | null = null, allowed: Iterable<string> = [], platforms: Partial<Record<Platform, Remembered | null>> = {}): string => {
   const ok = [...allowed].slice(-MAX_REMEMBERED);
-  return `${JSON.stringify({ workspaces: [...m].slice(-MAX_REMEMBERED).map(([key, r]) => ({ key, udid: r.udid, name: r.name })), ...(panel ? { panel: { udid: panel.udid, name: panel.name } } : {}), ...(ok.length ? { allowed: ok } : {}) }, null, 1)}\n`;
+  const each: Partial<Record<Platform, Remembered>> = {};
+  for (const p of ["ios", "android"] as const) { const r = platforms[p]; if (r) each[p] = { udid: r.udid, name: r.name }; }
+  return `${JSON.stringify({ workspaces: [...m].slice(-MAX_REMEMBERED).map(([key, r]) => ({ key, udid: r.udid, name: r.name })), ...(panel ? { panel: { udid: panel.udid, name: panel.name } } : {}), ...(Object.keys(each).length ? { platforms: each } : {}), ...(ok.length ? { allowed: ok } : {}) }, null, 1)}\n`;
 };
 
 export class DeviceMemory {
   private map: Map<string, Remembered> | null = null;
   private panelDevice: Remembered | null = null;
+  private platformDevice: Record<Platform, Remembered | null> = { ios: null, android: null };
   private allowedSet = new Set<string>();
 
   /** `file` null keeps the memory in this process alone (the unit tests). */
@@ -80,6 +104,7 @@ export class DeviceMemory {
     if (this.file) { try { text = readFileSync(this.file, "utf8"); } catch { /* none yet */ } }
     this.map = parseRemembered(text);
     this.panelDevice = parsePanelDevice(text);
+    this.platformDevice = parsePlatformDevices(text);
     this.allowedSet = new Set(parseAllowed(text));
     return this.map;
   }
@@ -101,17 +126,21 @@ export class DeviceMemory {
     this.save();
   }
 
-  /** The device the dev panel last showed, whatever it showed on it. */
-  getPanel(): Remembered | null {
+  /** The device the dev panel last showed, whatever it showed on it; or, given a platform, the last it showed of that one (0.11.0). */
+  getPanel(platform?: Platform): Remembered | null {
     this.load();
-    return this.panelDevice;
+    return platform === undefined ? this.panelDevice : this.platformDevice[platform];
   }
 
+  /** The device the dev panel shows now: the last it showed, and its platform's last. */
   setPanel(r: Remembered): void {
     if (!isDeviceId(r.udid) || !NAME.test(r.name)) return;
     this.load();
-    if (this.panelDevice?.udid === r.udid && this.panelDevice.name === r.name) return;
+    const p = platformOf(r.udid);
+    const same = (x: Remembered | null): boolean => x?.udid === r.udid && x.name === r.name;
+    if (same(this.panelDevice) && same(this.platformDevice[p])) return;
     this.panelDevice = { udid: r.udid, name: r.name };
+    this.platformDevice = { ...this.platformDevice, [p]: { udid: r.udid, name: r.name } };
     this.save();
   }
 
@@ -155,7 +184,7 @@ export class DeviceMemory {
     try {
       mkdirSync(path.dirname(this.file), { recursive: true });
       const tmp = `${this.file}.${process.pid}.tmp`;
-      writeFileSync(tmp, serialiseRemembered(this.map, this.panelDevice, this.allowedSet), { mode: 0o600 });
+      writeFileSync(tmp, serialiseRemembered(this.map, this.panelDevice, this.allowedSet, this.platformDevice), { mode: 0o600 });
       renameSync(tmp, this.file);
       return true;
     } catch { return false; /* kept in memory */ }

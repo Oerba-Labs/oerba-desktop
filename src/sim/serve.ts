@@ -80,5 +80,6 @@ export function previewRequestAllowed(url: string, origin: string | null): boole
   return (u.protocol === "http:" || u.protocol === "ws:") && u.host === o.host;
 }
 
-/** The panel's own bar, above the preview: the device's name and Close. */
-export const BAR_HEIGHT = 36;
+/** The panel's own bar, above the preview: its tabs, the device's name and Close. As tall as Oerba's room bar beside it (0.11.0), so
+    that the two rules meet in a line (static/simbar.css). */
+export const BAR_HEIGHT = 44;

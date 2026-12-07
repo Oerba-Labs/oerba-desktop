@@ -15,7 +15,7 @@ import { parseNow, roomStopped, type NowModel, type Workspace } from "./now";
 import type { RelayManager } from "../relay/manager";
 import { describe, expoHint, METRO_PORTS, pickerGroups, runtimeLabel } from "../sim/decide";
 import { listDevices, OnePress, openInSimulator, quitExpoGo, readyDevice, simulator } from "../sim/run";
-import { avdId, avdOf, describeAndroid, pickerEmulators, type Emulator } from "../sim/android";
+import { avdId, avdOf, describeAndroid, pickerEmulators, platformOf, type Emulator, type Platform } from "../sim/android";
 import { android, listEmulators, openOnEmulator, quitExpoGoOnEmulators, readyEmulator } from "../sim/android-run";
 import { upstreamName } from "../relay/rules";
 import { workspaceKey, type DeviceMemory } from "../sim/remember";
@@ -50,8 +50,13 @@ export interface PanelDeps {
   belongTo(room: string | null): void;
   /** Open in another room, moved here with no app in it. */
   adopt(room: string | null): void;
-  /** The tab shown (0.7.0): Device, the simulator; Browser, a workspace's web page. Kept while the panel is closed. */
+  /** The tab shown (0.7.0; since 0.11.0 iOS, Android or Browser): a platform's device, or a workspace's web page. Kept while the
+      panel is closed. */
   tab(): Tab;
+  /** The platform shown, or, on Browser, the one last shown (0.11.0). */
+  platform(): Platform;
+  /** A device press began or ended: the bar holds the other platform's tab meanwhile. */
+  pressing(on: boolean): void;
   /** Shows a tab, or, closed, makes it the one the panel opens on, asking nothing: the presence's own press is under way. */
   useTab(tab: Tab): void;
   /** Opens the panel on the Browser tab, starting no simulator. */
@@ -64,7 +69,7 @@ export interface PanelDeps {
   showWeb(t: WebTarget): void;
   /** Says in the Browser tab why it shows nothing, or what is under way; with a label, its port button reads it. */
   sayWeb(status: string, loading?: boolean, label?: string): void;
-  /** Shows Set up a device on the Device tab (0.9.0), on its cards or one platform's steps, the window with it. */
+  /** Shows Set up a device (0.9.0), on its cards or one platform's steps (on that platform's tab), the window with it. */
   setup(view?: SetupView): void;
 }
 
@@ -130,7 +135,8 @@ export class Presence {
   menu: MenuItem[] = [];
   dockMenu: MenuItem[] = [];
   private update: { version: string; ready: boolean } | null = null;
-  private readonly simPress = new OnePress();
+  /** The device presses, one at a time; the panel is told while one runs, and holds the other platform's tab. */
+  private readonly simPress = new OnePress((on) => this.d.panel?.pressing(on));
   /** The Browser tab's presses, one at a time, apart from the simulator's: a page opens while a device boots. */
   private readonly webPress = new OnePress();
   /** The ports the last port picker offered, and for which workspace: a choice is held to them. */
@@ -349,13 +355,17 @@ export class Presence {
         else say("Could not open the port", why);
         return;
       }
-      // The device asked for; else the one the panel shows, where the app is looked at; else the one last used for this workspace.
-      const shown = panel?.device() ?? null;
-      const remembered = this.d.memory.get(owner, name);
-      const preferred = udid ?? shown?.udid ?? remembered?.udid ?? null;
-      const deviceName = udid !== null ? this.choices.get(choiceKey(udid)) ?? null : shown?.name ?? remembered?.name ?? null;
-      // An Android emulator (0.10.0), only ever chosen in the panel's picker.
-      const emulator = panel ? avdOf(preferred) : null;
+      // The platform (0.11.0): the device asked for's; else the panel's, the tab shown or, on Browser, the one last shown; with no
+      // panel, iOS, as before it. Then the device: the one asked for; else the one the panel shows, where the app is looked at; else
+      // the one last used for this workspace, or last shown on that platform's tab, if it is that platform's; else that platform's own
+      // choice (a booted iPhone or the newest; a running emulator or the first).
+      const platform: Platform = udid !== null ? platformOf(udid) : panel ? panel.platform() : "ios";
+      const fits = (r: { udid: string; name: string } | null | undefined): { udid: string; name: string } | null => (r && platformOf(r.udid) === platform ? r : null);
+      const pick = udid !== null ? { udid, name: this.choices.get(choiceKey(udid)) ?? null } : fits(panel?.device()) ?? fits(this.d.memory.get(owner, name)) ?? fits(this.d.memory.getPanel(platform));
+      const preferred = pick?.udid ?? null;
+      const deviceName = pick?.name ?? null;
+      // An Android emulator (0.10.0), only ever in the panel.
+      const onAndroid = panel !== null && platform === "android";
       // In the iOS Simulator its code runs on this Mac, as the person, and can read their files; there and in an emulator (a virtual
       // machine, whose connections still leave through this Mac) it reaches what the Mac reaches as the person. Asked once for each
       // workspace, whichever device, before any of it starts, the forward included. Not now opens nothing and says nothing; the next
@@ -367,8 +377,8 @@ export class Presence {
         this.d.memory.allow(owner, name);
         this.render();
       }
-      // An app opened is seen on the Device tab, the panel left on Browser included.
-      panel?.useTab("device");
+      // An app opened is seen on its platform's tab, the panel left on Browser included.
+      panel?.useTab(platform);
       // The panel is the workspace room's (0.6.4). Opened from the menu bar or an offer, away from that room, Oerba's page is taken
       // there first, so that the app does not open into a panel that at once steps aside.
       const room = workspaceKey(owner, name);
@@ -386,11 +396,11 @@ export class Presence {
         else say("Could not open the port", `${name}'s ${port}: ${f.why}`);
         return;
       }
-      if (panel && emulator !== null) { await this.openOnAndroid(owner, name, port, f.info.local, emulator, deviceName, panel, say); return; }
+      if (panel && onAndroid) { await this.openOnAndroid(owner, name, port, f.info.local, avdOf(preferred), deviceName, panel, say); return; }
       // Expo Go is put in where the device has none for the project's SDK (0.9.0), the panel saying how it goes.
       const outcome = await openInSimulator(f.info.local, simulator.run, { window: !panel, udid: preferred, expo: simulator.expo, said: (t) => panel?.loading(clean(t, 120), deviceName) });
       // No Xcode, or no iPhone: the panel shows what is missing, step by step, rather than a line.
-      if (panel && (outcome.kind === "no-xcode" || outcome.kind === "no-iphone")) { panel.setup(outcome.kind === "no-iphone" ? "ios" : "cards"); return; }
+      if (panel && (outcome.kind === "no-xcode" || outcome.kind === "no-iphone")) { panel.setup("ios"); return; }
       if (outcome.kind === "opened") {
         const seen = { udid: outcome.udid, name: clean(outcome.name, 60) || "iPhone" };
         this.d.memory.set(owner, name, seen);
@@ -409,7 +419,7 @@ export class Presence {
 
   /** An Android press (0.10.0), within the simulator press: the emulator ready, its localhost the forward's, Expo Go put in where it
       has none for the project's SDK, the app opened and shown in the panel. No SDK or no emulator shows Android's steps. */
-  private async openOnAndroid(owner: string, name: string, port: number, local: number, avd: string, deviceName: string | null, panel: PanelDeps, say: (title: string, body: string) => void): Promise<void> {
+  private async openOnAndroid(owner: string, name: string, port: number, local: number, avd: string | null, deviceName: string | null, panel: PanelDeps, say: (title: string, body: string) => void): Promise<void> {
     const outcome = await openOnEmulator(local, android.deps, { avd, expo: android.expo, said: (t) => panel.loading(clean(t, 120), deviceName) });
     if (outcome.kind === "no-sdk" || outcome.kind === "no-emulator") { panel.setup("android"); return; }
     if (outcome.kind === "opened") {
@@ -445,22 +455,25 @@ export class Presence {
     return sdk === null ? null : await listEmulators(android.deps.run, sdk).catch(() => null);
   }
 
-  /** The dev panel's device picker: this Mac's simulators, from simctl's own list read here, then its Android emulators, from the
-      SDK's own (0.10.0) (no device is named by the bar or any page), the running ones first in each and the one shown ticked. Null
-      while the panel is closed, or when neither Xcode nor Android's SDK could be asked: Set up a device then shows, or the bar says why. */
+  /** The dev panel's device picker, of the platform its tab shows (0.11.0): this Mac's simulators, from simctl's own list read here,
+      or its Android emulators, from the SDK's own (no device is named by the bar or any page), the running ones first and the one
+      shown ticked. Null while the panel is closed, or when that platform's tools could not be asked: its steps of Set up a device then
+      show, or the bar says why. */
   async deviceMenu(): Promise<MenuItem[] | null> {
     if (!this.d.panel?.isOpen()) return null;
-    const [listed, emus] = await Promise.all([listDevices(simulator.run), this.androidList()]);
-    if (listed.kind !== "ok" && emus === null) {
-      if (listed.kind === "no-xcode") this.d.panel.setup("cards");
+    const platform = this.d.panel.platform();
+    const [listed, emus] = platform === "ios" ? [await listDevices(simulator.run), null] : [null, await this.androidList()];
+    if (platform === "ios" && listed !== null && listed.kind !== "ok") {
+      if (listed.kind === "no-xcode") this.d.panel.setup("ios");
       else this.d.panel.say(`${describe({ kind: listed.kind }).title}.`);
       return null;
     }
+    if (platform === "android" && emus === null) { this.d.panel.setup("android"); return null; }
     const shownId = this.d.panel.device()?.udid ?? null;
     const current = shownId === null ? null : choiceKey(shownId);
     this.choices = new Map();
     const items: MenuItem[] = [];
-    if (listed.kind === "ok") {
+    if (listed?.kind === "ok") {
       for (const d of listed.devices) this.choices.set(choiceKey(d.udid), clean(d.name, 60) || "Simulator");
       for (const g of pickerGroups(listed.devices)) {
         if (items.length > 0) items.push({ label: "", kind: "separator" });
@@ -472,8 +485,6 @@ export class Presence {
       }
     }
     if (emus !== null && emus.length > 0) {
-      if (items.length > 0) items.push({ label: "", kind: "separator" });
-      items.push({ label: "Android", enabled: false });
       for (const e of pickerEmulators(emus)) {
         const id = avdId(e.avd);
         if (id === null) continue;
@@ -482,9 +493,9 @@ export class Presence {
         items.push({ label: e.serial !== null ? `${label}  running` : label, kind: "checkbox", checked: choiceKey(id) === current, action: { type: "device", udid: id } });
       }
     }
-    if (items.length === 0) items.push({ label: "No simulators or emulators yet", enabled: false });
-    // Set up a device (0.9.0): what each platform still needs, and the commands for it.
-    items.push({ label: "", kind: "separator" }, { label: "Set up devices…", action: { type: "setup" } });
+    if (items.length === 0) items.push({ label: platform === "ios" ? "No simulators yet" : "No emulators yet", enabled: false });
+    // Set up a device (0.9.0): what the platform still needs, and the commands for it.
+    items.push({ label: "", kind: "separator" }, { label: platform === "ios" ? "Set up iOS…" : "Set up Android…", action: { type: "setup", view: platform } });
     return items;
   }
 
@@ -508,7 +519,7 @@ export class Presence {
       const avd = avdOf(udid);
       if (avd !== null) { await this.showEmulator(panel, avd); return; }
       const r = await readyDevice(simulator.run, udid);
-      if (r.kind === "no-xcode" || r.kind === "no-iphone") { panel.setup(r.kind === "no-iphone" ? "ios" : "cards"); return; }
+      if (r.kind === "no-xcode" || r.kind === "no-iphone") { panel.setup("ios"); return; }
       if (r.kind !== "ready") { panel.say(`${describe({ kind: r.kind }).title}.`); return; }
       if (r.device.udid.toUpperCase() !== udid.toUpperCase()) { panel.say("That device is no longer on this Mac."); return; }
       const seen = { udid: r.device.udid, name: clean(r.device.name, 60) || "Simulator" };
@@ -526,22 +537,22 @@ export class Presence {
     if (!panel) return;
     if (panel.isOpen()) { await panel.close(); this.render(); return; }
     panel.belongTo(room === undefined ? panel.here() : room);
-    // Left on the Browser tab, it opens there and starts no simulator: Device starts one when it is chosen.
+    // Left on the Browser tab, it opens there and starts no device: a platform's tab starts one when it is chosen.
     if (panel.tab() === "browser") { panel.openWeb(); this.render(); return; }
     await this.simPress.run(() => this.startDevice(panel));
     this.render();
   }
 
-  /** The device the panel last showed, else a booted iPhone, else the first iPhone of the newest runtime, booted, and shown with no
-      app. The panel opens at once, saying what is under way; a boot can take a minute. Run within a simulator press. */
+  /** The device the panel's platform last showed (0.11.0), else that platform's own choice: on iOS a booted iPhone, else the first
+      iPhone of the newest runtime, booted; on Android a running emulator, else the first, started. Shown with no app. The panel opens
+      at once, saying what is under way; a boot can take a minute. Run within a simulator press. */
   private async startDevice(panel: PanelDeps): Promise<void> {
-    const last = this.d.memory.getPanel();
-    panel.loading(`Starting ${last?.name ?? "a simulator"}…`, last?.name ?? null);
-    // The panel last showed an emulator (0.10.0): that one again.
-    const lastAvd = avdOf(last?.udid);
-    if (lastAvd !== null) { await this.showEmulator(panel, lastAvd); return; }
+    const platform = panel.platform();
+    const last = this.d.memory.getPanel(platform);
+    panel.loading(`Starting ${last?.name ?? (platform === "ios" ? "a simulator" : "an emulator")}…`, last?.name ?? null);
+    if (platform === "android") { await this.showEmulator(panel, avdOf(last?.udid)); return; }
     const r = await readyDevice(simulator.run, last?.udid ?? null);
-    if (r.kind === "no-xcode" || r.kind === "no-iphone") { panel.setup(r.kind === "no-iphone" ? "ios" : "cards"); return; }
+    if (r.kind === "no-xcode" || r.kind === "no-iphone") { panel.setup("ios"); return; }
     if (r.kind !== "ready") { const words = describe({ kind: r.kind }); panel.say(clean(`${words.title}. ${words.body}`, 200)); return; }
     const seen = { udid: r.device.udid, name: clean(r.device.name, 60) || "iPhone" };
     this.d.memory.setPanel(seen);
@@ -553,17 +564,19 @@ export class Presence {
     return key === null ? undefined : this.now?.workspaces.find((x) => x.status === "running" && workspaceKey(x.owner, x.name) === key);
   }
 
-  /** The Device tab chosen while the panel shows no device (it was opened on Browser): the room's app where its Metro listens, as
-      the room's Dev Panel button opens it, else a device alone, as Dev Panel opens one. */
+  /** A platform's tab chosen while the panel shows none of its devices (0.11.0: it was on the other platform's, or on Browser): the
+      room's app on that platform where its Metro listens, as the room's Dev Panel button opens it, else a device alone, as Dev Panel
+      opens one. */
   async deviceTab(): Promise<void> {
     const panel = this.d.panel;
-    if (!panel?.isOpen() || panel.tab() !== "device" || panel.device() !== null) return;
+    const platform = panel?.tab();
+    if (!panel?.isOpen() || (platform !== "ios" && platform !== "android") || panel.device() !== null) return;
     const w = this.runningOf(panel.browseKey());
     const port = w ? METRO_PORTS.find((p) => this.listening.get(wsKey(w.owner, w.name))?.includes(p)) : undefined;
     if (w && port !== undefined) await this.openInSimulator(w.owner, w.name, port);
     else await this.simPress.run(() => this.startDevice(panel));
     // Not Now to running the workspace's code here: nothing started, and the bar says what may be done.
-    if (panel.isOpen() && panel.tab() === "device" && panel.device() === null && !this.simPress.running) panel.say("Choose a device above to start one.");
+    if (panel.isOpen() && panel.tab() === platform && panel.device() === null && !this.simPress.running) panel.say("Choose a device above to start one.");
     this.render();
   }
 
@@ -654,9 +667,10 @@ export class Presence {
     // room whose Metro listens opens that app there (0.6.3: it closed the panel, and a second press was needed); open with an app,
     // a press closes it. In another room, a press moves it here: that room's app, where its Metro listens; else the device alone.
     // A press that names no room (no room's button sends one) is the panel's own, wherever it is.
-    // The panel keeps the tab it was left on (0.7.0). On Device, as above. On Browser, a press in its own room closes it, and in
-    // another room moves it there, to that room's web page; closed, it opens there, starting no simulator (toggleDevPanel).
-    const onDevice = panel.tab() === "device";
+    // The panel keeps the tab it was left on (0.7.0). On a platform's tab (0.11.0), as above, on that platform. On Browser, a press in
+    // its own room closes it, and in another room moves it there, to that room's web page; closed, it opens there, starting no device
+    // (toggleDevPanel).
+    const onDevice = panel.tab() !== "browser";
     const ours = panel.isOpen() && (mine === null || panel.room() === null || panel.room() === mine);
     if (ours && !(onDevice && w && port !== undefined && panel.context() === null)) { await panel.close(); this.render(); return; }
     if (onDevice && w && port !== undefined) { await this.openInSimulator(w.owner, w.name, port); return; }
@@ -701,7 +715,7 @@ export class Presence {
     else if (a.type === "device") void this.pickDevice(a.udid);
     else if (a.type === "web-port") void this.pickWebPort(a.owner, a.name, a.port);
     else if (a.type === "dev-panel") void this.toggleDevPanel();
-    else if (a.type === "setup") this.d.panel?.setup("cards");
+    else if (a.type === "setup") this.d.panel?.setup(a.view ?? "cards");
     else if (a.type === "forget-allowed") void this.forgetAllowed();
     else if (a.type === "stop") void this.d.relay.stop(a.id).then(() => this.render());
     else if (a.type === "login") app.setLoginItemSettings({ openAtLogin: checked });   // only when the person ticks it

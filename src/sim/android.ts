@@ -25,6 +25,11 @@ export const avdOf = (id: unknown): string | null => (typeof id === "string" && 
 /** A device as the app names it: a simulator's UUID, or an emulator's `avd:<name>`. */
 export const isDeviceId = (v: unknown): v is string => isUdid(v) || avdOf(v) !== null;
 
+/** The dev panel's two platforms (0.11.0), each a tab of its bar beside Browser. */
+export type Platform = "ios" | "android";
+/** The platform of a device's id: an emulator's `avd:<name>` is Android's, a simulator's UUID iOS's. */
+export const platformOf = (id: string): Platform => (avdOf(id) !== null ? "android" : "ios");
+
 /** A running emulator's serial, `emulator-<port>`, at one of the console ports the emulator takes (5554 to 5682): nothing else. */
 export function isEmulatorSerial(v: unknown): v is string {
   if (typeof v !== "string") return false;
