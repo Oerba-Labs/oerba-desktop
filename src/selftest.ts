@@ -14,7 +14,7 @@ import type { Engine, Updater } from "./update/updater";
 import type { Idle } from "./update/decide";
 import type { UpdateWindow } from "./update/window";
 import { agentAsk, consent, sink } from "./present/presence";
-import { ASK_PORT } from "./present/ask";
+import { AskMemory, ASK_PORT } from "./present/ask";
 import type { Item } from "./present/notify";
 import { desktop, external, refusals, setRole } from "./shell/hardening";
 import { simulator, type Runner } from "./sim/run";
@@ -934,13 +934,16 @@ export async function runSelftest(h: Hooks): Promise<void> {
     // are recorders (4g'' proves a press on an emulator), so nothing reaches On-Demand or a device. Each request is asked about once;
     // Open is this once and Always keeps the workspace's yes; with the yes it is still asked away from the workspace's page, and opened
     // unasked at it with the panel free; Not now quietens the workspace; iOS is refused unasked; a request for a port Metro is not on
-    // fails; one of another shape is not read; and the asking port is offered nowhere.
+    // fails; one of another shape is not read; the asking port is offered nowhere; a workspace asking again within its gap, or past
+    // the hour's most questions, is declined unasked; and a request gone by the time the person answers opens nothing. The walk runs
+    // with no gap between a workspace's requests, so that each step is its own; the gap and the hour's most have checks of their own.
     {
       await fetch(`${h.policy.oerbaOrigin}/__now/running`, { method: "POST" });
       const realRun = simulator.run;
       const realOpen = presence.openInSimulator;
       const realIo = presence.askIo;
       const realAsk = agentAsk.ask;
+      const realAsks = presence.asks;
       const panel = h.getPanel();
       const opens: string[] = [];
       const prompts: string[] = [];
@@ -956,6 +959,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         // From no yes at all: Forget, its programs a stand-in that runs nothing.
         simulator.run = async () => ({ code: 0, stdout: "" });
         await presence.forgetAllowed();
+        presence.asks = new AskMemory(0);
         presence.ports = async (owner, name) => (owner === "alice" && name === "demo" ? ports : null);
         presence.askIo = { read: async () => request, answer: async (_o, _n, body) => { answers.push(JSON.parse(body) as Record<string, unknown>); return true; } };
         agentAsk.ask = async (by, owner, name, device, allowed) => { prompts.push(`${by} ${owner}/${name} ${device} ${allowed}`); return reply; };
@@ -1003,6 +1007,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         const a7 = await ask("00000000000000a7");
         check("Not now opens nothing, and quietens the workspace: its next request is declined with no question",
           prompts.length === p6 + 1 && opens.length === o6 && a6.answer === "declined" && a7.answer === "declined" && /not now/i.test(String(a7.why)), `${JSON.stringify(a6)} ${JSON.stringify(a7)}`);
+        check("  and a request the person did not let in names no emulator in its answer", a6.device === "" && a7.device === "", `${JSON.stringify(a6)} ${JSON.stringify(a7)}`);
         const a8 = await ask("00000000000000a8", { platform: "ios" });
         check("a request for the iOS Simulator is refused with no question, saying why", prompts.length === p6 + 1 && a8.answer === "refused" && /iOS Simulator/.test(String(a8.why)), JSON.stringify(a8));
         ports = [3000, ASK_PORT];
@@ -1016,11 +1021,38 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("a request not of version 1's shape is not read, and nothing answers it", answers.length === nBad && prompts.length === pBad);
         const labels = presence.labels();
         check("the asking port is offered nowhere in the menu", !labels.some((l) => l.includes(String(ASK_PORT))) && labels.includes("    Open 8081 in Dev Panel"), labels.join(" | "));
+        // The gap: a workspace's second request within a minute of one that reached the person is declined, unasked and unopened.
+        presence.asks = new AskMemory(60_000);
+        reply = "open";
+        const pGap = prompts.length, oGap = opens.length;
+        const c1 = await ask("00000000000000c1");
+        const c2 = await ask("00000000000000c2");
+        check("a workspace asking again within a minute of its last request is declined, unasked and unopened",
+          c1.answer === "opened" && c2.answer === "declined" && /under a minute/.test(String(c2.why)) && prompts.length === pGap + 1 && opens.length === oGap + 1,
+          `${JSON.stringify(c1)} ${JSON.stringify(c2)}`);
+        // The hour's most: past it, a request that would be a question is declined unasked.
+        presence.asks = new AskMemory(0, 1);
+        const pCap = prompts.length;
+        const d1 = await ask("00000000000000d1");
+        const d2 = await ask("00000000000000d2");
+        check("past the hour's most questions, a request is declined with no question",
+          d1.answer === "opened" && d2.answer === "declined" && /this hour/.test(String(d2.why)) && prompts.length === pCap + 1, `${JSON.stringify(d1)} ${JSON.stringify(d2)}`);
+        // Gone by the answer: the workspace stopped waiting while the question was open, so nothing opens and nothing is sent.
+        presence.asks = new AskMemory(0);
+        agentAsk.ask = async (by, owner, name, device, allowed) => { prompts.push(`${by} ${owner}/${name} ${device} ${allowed}`); request = null; return "open"; };
+        const pGone = prompts.length, oGone = opens.length, nGone = answers.length;
+        request = { v: 1, id: "00000000000000e1", ask: "open", platform: "android", port: 8081, by: "OpenCode" };
+        await presence.refresh();
+        await until("the question about a request that will be gone", () => prompts.length === pGone + 1, 5000);
+        await sleep(600);
+        check("a request gone by the time the person answers Open opens nothing and is answered nothing",
+          opens.length === oGone && answers.length === nGone, `${opens.slice(oGone).join(" | ")} ${JSON.stringify(answers.slice(nGone))}`);
       } finally {
         request = null;
         presence.openInSimulator = realOpen;
         presence.askIo = realIo;
         agentAsk.ask = realAsk;
+        presence.asks = realAsks;
         presence.ports = null;
         presence.listening = new Map();
         simulator.run = realRun;

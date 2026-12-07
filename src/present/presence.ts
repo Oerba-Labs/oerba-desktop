@@ -160,7 +160,8 @@ export class Presence {
   listening = new Map<string, number[]>();
   /** Workspaces' requests to open their apps (0.12.0): the ids seen and the Not nows, and whether one is being answered now (one at a
       time; the others wait for a later cycle). */
-  private readonly asks = new AskMemory();
+  /** The requests seen, and each workspace's quiet time and gap; the self-test gives one of shorter times. */
+  asks = new AskMemory();
   private asking = false;
   /** The answers sent, newest last, at most twenty: the self-test reads them. */
   answered: { owner: string; name: string; answer: Answer; device: string; why: string }[] = [];
@@ -307,7 +308,9 @@ export class Presence {
     for (const item of this.offerLimiter.admit(items, Date.now())) sink.show(item, clicks.get(item) ?? (() => this.d.openRoute(item.route)));
   }
 
-  /** Reads the request of the first workspace asking that has one not seen before, and answers it; the rest wait for a later cycle. */
+  /** Reads each asking workspace's request in turn and answers those not seen before, until one reaches the person (a question or
+      an open); the rest wait for a later cycle. One answered with no question does not stop the round, so a workspace asking in a
+      loop, declined each time, never keeps another's request from being read. */
   private async readAsks(asking: readonly { owner: string; name: string }[]): Promise<void> {
     if (this.asking) return;
     this.asking = true;
@@ -315,44 +318,53 @@ export class Presence {
       for (const w of asking) {
         const ask = parseAsk(await this.askIo.read(w.owner, w.name).catch(() => null));
         if (ask === null || !this.asks.first(ask.id)) continue;
-        await this.answerAsk(w.owner, w.name, ask);
-        return;
+        if (await this.answerAsk(w.owner, w.name, ask)) return;
       }
     } finally { this.asking = false; }
   }
 
-  /** One request answered. Refused on iOS (an agent never opens the iOS Simulator, where a workspace's code reads this Mac's files)
-      and with no panel; failed where Metro is not listening on the port it names; declined with no question within the quiet time
-      after a Not now to that workspace. Opened with no question where the person has given the workspace their yes, Oerba's page is
-      at that workspace and the panel is free (closed, of no room, or that workspace's), so that nothing is taken from them; asked
-      everywhere else. Then the answer goes back to the workspace. */
-  private async answerAsk(owner: string, name: string, ask: Ask): Promise<void> {
+  /** One request answered; true where it reached the person, by a question or an open. Refused on iOS (an agent never opens the iOS
+      Simulator, where a workspace's code reads this Mac's files) and with no panel; failed where Metro is not listening on the port it
+      names; declined with no question within the quiet time after a Not now to that workspace, within a minute of its last request to
+      reach the person, and past the hour's most questions. Opened with no question where the person has given the workspace their
+      yes, Oerba's page is at that workspace and the panel is free (closed, of no room, or that workspace's), so that nothing is taken
+      from them; asked everywhere else, and opened after the question only while the workspace still waits on that same request. The
+      answer names the emulator only when it opened: a workspace learns nothing of this Mac from a request the person did not let in. */
+  private async answerAsk(owner: string, name: string, ask: Ask): Promise<boolean> {
     const key = wsKey(owner, name);
     const send = async (answer: Answer, device: string, why: string): Promise<void> => {
       this.answered = [...this.answered, { owner, name, answer, device, why }].slice(-20);
       await this.askIo.answer(owner, name, answerBody(ask.id, answer, device, why)).catch(() => false);
     };
     const panel = this.d.panel;
-    if (ask.platform === "ios") { await send("refused", "", "An agent never opens the iOS Simulator: a workspace's code there can read this Mac's files. Ask the person to open it."); return; }
-    if (!panel) { await send("refused", "", "This Oerba has no dev panel."); return; }
-    if (!this.listening.get(key)?.includes(ask.port)) { await send("failed", "", `Metro is not listening on ${ask.port} in ${name}: start it, then ask again.`); return; }
-    if (this.asks.quiet(key, Date.now())) { await send("declined", "", "The person said not now to this workspace a few minutes ago: do not ask again until they ask for it."); return; }
-    const device = this.androidDeviceName(owner, name);
+    if (ask.platform === "ios") { await send("refused", "", "An agent never opens the iOS Simulator: a workspace's code there can read this Mac's files. Ask the person to open it."); return false; }
+    if (!panel) { await send("refused", "", "This Oerba has no dev panel."); return false; }
+    if (!this.listening.get(key)?.includes(ask.port)) { await send("failed", "", `Metro is not listening on ${ask.port} in ${name}: start it, then ask again.`); return false; }
+    const now = Date.now();
+    if (this.asks.quiet(key, now)) { await send("declined", "", "The person said not now to this workspace a few minutes ago: do not ask again until they ask for it."); return false; }
+    if (this.asks.tooSoon(key, now)) { await send("declined", "", "This workspace asked under a minute ago: do not ask again in a loop; tell the person instead."); return false; }
     const room = workspaceKey(owner, name);
     const allowed = this.d.memory.isAllowed(owner, name);
     const free = !panel.isOpen() || panel.room() === null || panel.room() === room;
     const quietly = allowed && room !== null && panel.here() === room && free;
+    if (!quietly && !this.asks.mayPrompt(now)) { await send("declined", "", "Oerba has asked the person as often as it will this hour: tell the person instead."); return false; }
+    this.asks.answered(key, now);
     const forgets = this.forgets;
     if (!quietly) {
-      const r = await agentAsk.ask(ask.by, owner, name, device, allowed);
-      if (r === "not-now") { this.asks.declined(key, Date.now()); await send("declined", device, "The person said not now."); return; }
+      this.asks.prompted(now);
+      const r = await agentAsk.ask(ask.by, owner, name, this.androidDeviceName(owner, name), allowed);
+      if (r === "not-now") { this.asks.declined(key, Date.now()); await send("declined", "", "The person said not now."); return true; }
       if (r === "always" && this.forgets === forgets) { this.d.memory.allow(owner, name); this.render(); }
+      // A Forget pressed while the question was open is the later word: nothing opens.
+      if (this.forgets !== forgets) { await send("declined", "", "The person took back every workspace's yes."); return true; }
+      // The question may have stayed open a long while: the app opens only while the workspace still waits on this same request,
+      // never whatever serves on Metro's port by the time the person answers. Gone, nobody waits for an answer, so none is sent.
+      const still = parseAsk(await this.askIo.read(owner, name).catch(() => null));
+      if (still === null || still.id !== ask.id) return true;
+      if (!this.listening.get(key)?.includes(ask.port)) { await send("failed", "", `Metro stopped listening on ${ask.port} in ${name}.`); return true; }
     }
-    // A Forget pressed since (while the question was open, or before a quiet open) is the later word: nothing opens.
-    if (this.forgets !== forgets) { await send("declined", device, "The person took back every workspace's yes."); return; }
-    // The question may have stayed open a while: the workspace is held to what the last read says now.
-    if (!this.listening.get(key)?.includes(ask.port)) { await send("failed", device, `Metro stopped listening on ${ask.port} in ${name}.`); return; }
-    // An answer to the question is the person's yes for this press; a quiet open rests on the yes kept, asked again if Forget took it.
+    // An answer to the question is the person's yes for this press; a quiet open rests on the yes kept, which openInSimulator reads
+    // again, with nothing awaited in between.
     const out = await this.openInSimulator(owner, name, ask.port, null, { platform: "android", granted: !quietly });
     if (out.kind === "opened") {
       if (quietly) {
@@ -360,9 +372,10 @@ export class Presence {
         for (const i of this.limiter.admit([item], Date.now())) sink.show(i, () => this.d.openRoute(i.route));
       }
       await send("opened", out.device, "");
-    } else if (out.kind === "declined") await send("declined", device, "The person said not now.");
-    else if (out.kind === "busy") await send("failed", device, "Oerba was opening another app on a device: ask again in a moment.");
-    else await send("failed", device, out.why);
+    } else if (out.kind === "declined") await send("declined", "", "The person said not now.");
+    else if (out.kind === "busy") await send("failed", "", "Oerba could not open it just now: ask again in a moment.");
+    else await send("failed", "", out.why);
+    return true;
   }
 
   /** The emulator a request would open on, as the question names it: the one the panel shows, if an emulator; else the one this

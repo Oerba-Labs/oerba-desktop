@@ -108,31 +108,46 @@ only wires them in.
   - *What it does not guard against.* The helper runs as the person, unsandboxed, as serve-sim does, and reads what the emulator sends. adb's own server (`127.0.0.1:5037`) and the port scrcpy's stream is forwarded to while the panel shows the emulator take no token: any program of the person's, or another account on this Mac, can drive or watch the emulator through them without the front, as it could with Android Studio alone. Since 0.10.1 the emulator draws on the Mac's GPU, so the workspace's app's drawing calls reach the Mac's graphics driver through the emulator's own translator (gfxstream), where before they reached SwiftShader on the CPU: a flaw there would be a way out of the virtual machine, as a flaw in the emulator's other devices would. **And the emulator is no wall between a workspace's code and the person's network.** An Android emulator is a virtual machine, so a workspace's app in Expo Go there reads none of the Mac's files, unlike the iOS Simulator; but every connection it makes leaves through this Mac, and so reaches what the Mac reaches, as the person: Oerba and On-Demand, which know the person by their Mac's tailnet address, the person's other workspaces, other machines of their tailnet, and the Mac's own loopback at `10.0.2.2` (the app's forwards to other workspaces, serve-sim, this front, adb's server, and whatever else the person runs there). So the question asked before a workspace's code first runs in the iOS Simulator is asked before it first runs in an emulator too: once for each workspace, whichever device, worded for both, its yes kept and let go as above, and Forget quits Expo Go on each running emulator as on each booted simulator. Open on a device only workspaces whose code you would run on this Mac yourself.
 - **A workspace's request to open its app** (0.12.0; `src/present/ask.ts`, its reading and answering in `src/present/presence.ts`,
   the question in `src/main.ts`). A workspace's `lab device open` holds one request on the *asking port*, 17357, inside the workspace;
-  this app reads it, and the workspace never reaches the Mac: `dev`'s wall lets a workspace reach no machine of the person's.
+  this app reads it, and the workspace never reaches the Mac. That rests on two walls outside this app: the workspace host's, which
+  lets a workspace reach none of the person's machines, and On-Demand's doors, which answer only the workspace's owner. A workspace
+  that could read another's door could read its request's id and answer it in that one's place: that opens nothing, but would put
+  its words where the other's agent reads them.
   - *What is read, and where.* Only a running workspace of the person's own (as /api/now says it) whose listening ports, as On-Demand
     said them, include the asking port; at that port's own door, `https://17357--main--<workspace>--<owner>.ondemand.oerba.dev/request`,
     built by the forwards' own rule (`upstreamName`), as the person, with no credential of the session's, a timeout, no redirects and
-    at most 4 KB. One request at a time; the rest wait for a later read.
+    at most 4 KB. One question at a time; a request answered with no question does not stop the others being read, so a workspace
+    declined in a loop holds no other's back.
   - *What it may say.* Version 1's six keys exactly, and nothing else (`parseAsk`): an id of sixteen hex digits, `open`, `android` or
-    `ios`, one of Metro's ports, and who asks, shown only as a plain name of at most 30 characters (letters, digits, single spaces,
-    `.`, `_`, `-`), else "An agent". It names no device, address, app or command: the device is the app's own choice (the Android tab's
-    as a press would choose it), and the press is the person's own (*Open in Dev Panel*, above), through the app's own forward.
-  - *What the person is asked, and when not.* "<who> in <workspace> wants to open its app on <device>", with Open (this once), Always
-    for this workspace (the once-per-workspace yes of *Open in Dev Panel*, kept in `devices.json`) and Not now, Not now the default and
-    Escape's answer. Where the workspace has no yes, the question carries the consent's own words on what its code reaches. The only
-    open with no question is a workspace with that yes, Oerba's page at that workspace and the panel closed, of no room, or that
-    workspace's; it is notified. A Forget pressed while the question is open, or before a quiet open, is the later word, and nothing
-    opens; a quiet open rests on the yes kept, so a Forget in between asks the consent's question again.
-  - *What is refused without a question.* iOS (agents never open the iOS Simulator, whose apps read the person's files); a port Metro is
-    not listening on, as the last read said; an id already answered (kept in memory, at most 200); and, for five minutes after the
-    person's Not now, that workspace's requests, so that an agent asking in a loop cannot put a question before the person each read.
-  - *What is sent back.* `POST /answer` to the same door: the id, one of four words, the device's name (at most 60 characters) and a
-    sentence (at most 200), control characters made spaces; its reply's body is never read. The device's name, an AVD's, is the one
-    thing of the Mac a workspace learns.
+    `ios`, one of Metro's ports, and who asks, a plain name of at most 30 characters (letters, digits, single spaces, `.`, `_`, `-`),
+    else "An agent". It names no device, address, app or command: the device is the app's own choice (the Android tab's as a press
+    would choose it), and the press is the person's own (*Open in Dev Panel*, above), through the app's own forward.
+  - *What the person is asked, and when not.* "<workspace> asks to open its app on <device>", with Open (this once), Always for this
+    workspace (the once-per-workspace yes of *Open in Dev Panel*, kept in `devices.json`) and Not now, Not now the default and Escape's
+    answer. The name the agent gave itself is only the workspace's word, shown in quotes below the question ("Its agent calls itself
+    “…”."), so no workspace can put "Oerba" or "macOS" at its head. Where the workspace has no yes, the question carries the consent's
+    own words on what its code reaches. After the question the app opens only while the workspace still serves that same request, read
+    again: one gone by the time the person answers (timed out, stopped) opens nothing, whatever serves on Metro's port by then. The
+    only open with no question is a workspace with that yes, Oerba's page at that workspace and the panel closed, of no room, or that
+    workspace's; a notice says so, within the notifications' own limit of five a minute, so in a burst one may not show. A Forget
+    pressed while the question is open is the later word, and nothing opens; a quiet open rests on the yes kept, which the press reads
+    again as it begins.
+  - *What is declined or refused without a question.* iOS (agents never open the iOS Simulator, whose apps read the person's files);
+    a port Metro is not listening on, as the last read said; an id already answered (kept in memory, at most 200); for five minutes
+    after the person's Not now, that workspace's requests; within a minute of that workspace's last request to reach the person (a
+    question or an open), so an agent asking in a loop can neither reopen its app each read nor, after one Open, ask each read; and,
+    past ten questions in an hour, every workspace together, any request that would be one. These are kept in memory, so a quit
+    clears them.
+  - *What is sent back.* `POST /answer` to the same door: the id, one of four words, the emulator's name only when it opened (at most
+    60 characters), and a sentence (at most 200), control characters made spaces; its reply's body is never read. So what a workspace
+    learns of the Mac is whether the person let it in, the emulator's name when they did, when the answer came, and the sentence why
+    not, which may say that this Oerba has no panel, that Android or Expo Go is not ready here (one such sentence names the emulator,
+    one the Expo SDKs this release carries), that Oerba was busy, or that the person said not now a few minutes ago.
   - *The asking port is no dev server.* It is kept out of every list a forward or a page is chosen from, and the relay refuses a forward
-    of it, which would let a page on this Mac answer a request in the person's place.
+    of it. That is a second guard: a forward would let any page on this Mac answer a request in the person's place, but a program
+    running as the person reaches the door itself already (*The localhost relay*, above).
   - *What it does not guard against.* Any program in the workspace can make a request; the workspace is the unit the person says yes
-    to. The question brings Oerba's window forward, as the consent's does.
+    to. Anything there that reads the request can answer it too, and so mislead the workspace's own agent; that opens nothing. The
+    question brings Oerba's window forward, as the consent's does, and at most ten times an hour.
 - **Set up a device** (0.9.0; `src/devsetup/`). Each platform's tab of the dev panel (0.11.0; the Device tab before it) shows its platform's steps when the Mac cannot yet run that platform's devices (no Xcode or no iPhone simulator; no SDK or no emulator), or when the device picker's **Set up iOS…** or **Set up Android…** is chosen; it lists the steps to set up iOS and Android, ticks each when it sees it done, and gives a prompt for the person's own agent. It **only reads**:
   - *What it runs*, each by `execFile` with an absolute program, fixed words, no shell, a timeout and an output cap, through the same runner as Open in Dev Panel: `/usr/bin/xcode-select -p`, `/usr/bin/xcodebuild -license check`, `/usr/bin/xcodebuild -checkFirstLaunchStatus`, and `/usr/bin/xcrun simctl list runtimes --json` and `list devices --json`. None changes anything. It runs them once when the screen is opened, then every five seconds while it is in sight (on a platform's tab, the panel in its room), and not while it is not; it stops when the panel closes. Its words from the bar are taken only while it is in sight.
   - *What it reads of the disk*: whether names exist, never what a file holds: the names in `/Applications`, Android Studio there or in `~/Applications`, Homebrew's `brew` in its two places, and in the Android SDK's folder (`ANDROID_HOME`, `ANDROID_SDK_ROOT` or `~/Library/Android/sdk`, taken only when its path is plain: letters, digits, spaces, `._/-`, and no `..`) `adb`, `emulator`, the SDK licence's file, the command-line tools, `platforms/android-NN` and `system-images/*/*/arm64-v8a`; and the names of `*.ini` files in the emulators' folder (`ANDROID_AVD_HOME`, when absolute, or `~/.android/avd`).

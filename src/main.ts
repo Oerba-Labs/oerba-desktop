@@ -350,7 +350,8 @@ app.whenReady().then(() => {
   // A workspace's request to open its app on an emulator (0.12.0; src/present/ask.ts): whoever asked, in which workspace, on which
   // device. Where the workspace has no yes yet, the question carries the consent's own words, since Open runs its code; Always keeps
   // that yes, and Open is this once. The window shown first, as for the consent. Not Now is the default and Escape's answer, so a
-  // request that arrives while the person types is never answered by a stray Return.
+  // request that arrives while the person types is never answered by a stray Return. The workspace is the one asking, and the name
+  // it gives its agent is only its own word, in quotes, so that no workspace can put "Oerba" or "macOS" at the head of the question.
   agentAsk.ask = async (by, owner, name, device, allowed) => {
     showWindow();
     if (!win || win.isDestroyed()) return "not-now";
@@ -361,10 +362,10 @@ app.whenReady().then(() => {
       buttons,
       defaultId: buttons.length - 1,
       cancelId: buttons.length - 1,
-      message: `${by} in ${name} wants to open its app on ${device}`,
-      detail: allowed
+      message: `${name} asks to open its app on ${device}`,
+      detail: (by === "An agent" ? "" : `Its agent calls itself \u201c${by}\u201d.\n\n`) + (allowed
         ? `You have let ${owner}/${name} run on this Mac. Open takes Oerba to ${name} and opens its app in the dev panel.`
-        : `${reaches}\n\nOpen lets it run this once. Always for This Workspace keeps your yes for ${owner}/${name}, for its requests and your own presses, until you choose Forget Workspaces Allowed to Run in the menu bar item.`,
+        : `${reaches}\n\nOpen lets it run this once. Always for This Workspace keeps your yes for ${owner}/${name}, for its requests and your own presses, until you choose Forget Workspaces Allowed to Run in the menu bar item.`),
     });
     return r.response === 0 ? "open" : !allowed && r.response === 1 ? "always" : "not-now";
   };

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answerBody, AskMemory, askUrl, ASK_PORT, byName, MAX_ASK_BYTES, NOT_NOW_QUIET_MS, parseAsk } from "../src/present/ask";
+import { answerBody, AskMemory, askUrl, ASK_GAP_MS, ASK_PORT, byName, MAX_ASK_BYTES, MAX_PROMPTS_AN_HOUR, NOT_NOW_QUIET_MS, parseAsk } from "../src/present/ask";
 import { parsePorts, TOOL_PORTS } from "../src/present/ports";
 import { RelayManager } from "../src/relay/manager";
 
@@ -63,6 +63,25 @@ test("a request is asked about once, and a Not now keeps a workspace quiet for f
   assert.equal(m.quiet("bob/demo", 2_000), false, "another workspace is not quietened");
   assert.equal(m.quiet("alice/demo", 1_000 + NOT_NOW_QUIET_MS), false);
   assert.equal(m.quiet("alice/demo", 1_000 + NOT_NOW_QUIET_MS - 1), false, "and the entry is let go");
+});
+
+test("a workspace that reached the person waits a minute before its next request is heard, and ten questions an hour is the most", () => {
+  assert.equal(ASK_GAP_MS, 60_000);
+  assert.equal(MAX_PROMPTS_AN_HOUR, 10);
+  const m = new AskMemory();
+  assert.equal(m.tooSoon("alice/demo", 0), false, "a workspace never heard is not too soon");
+  m.answered("alice/demo", 1_000);
+  assert.equal(m.tooSoon("alice/demo", 1_000 + ASK_GAP_MS - 1), true);
+  assert.equal(m.tooSoon("bob/demo", 1_000), false, "another workspace has a gap of its own");
+  assert.equal(m.tooSoon("alice/demo", 1_000 + ASK_GAP_MS), false);
+  for (let i = 0; i < MAX_PROMPTS_AN_HOUR; i++) { assert.equal(m.mayPrompt(i * 1_000), true, String(i)); m.prompted(i * 1_000); }
+  assert.equal(m.mayPrompt(MAX_PROMPTS_AN_HOUR * 1_000), false, "every workspace together");
+  assert.equal(m.mayPrompt(3_600_000), true, "the first question of the hour has gone by");
+  const quick = new AskMemory(0, 1);
+  quick.answered("alice/demo", 5);
+  assert.equal(quick.tooSoon("alice/demo", 5), false, "a gap of nothing holds nothing back");
+  quick.prompted(5);
+  assert.equal(quick.mayPrompt(6), false);
 });
 
 test("no forward is made of the asking port", async () => {

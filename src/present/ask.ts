@@ -64,11 +64,41 @@ export function answerBody(id: string, answer: Answer, device: string, why: stri
     without a prompt, saying why, so that an agent asking in a loop cannot put a question in front of the person each cycle. */
 export const NOT_NOW_QUIET_MS = 5 * 60_000;
 
-/** The requests seen, by id, so that one is never asked about twice, and when each workspace was last told Not now. In memory only:
-    a request outliving the app is asked about again once, which is the safer way to be wrong. */
+/** The least time between two requests of one workspace that reached the person, by a question or an open: a request within it is
+    declined with no question, so that an agent asking in a loop can neither reopen the app on the emulator each cycle nor, once the
+    person has said Open, put the question before them each cycle. A request that went no further (Metro not listening) does not
+    count, so an agent that starts Metro and asks again is not held back. */
+export const ASK_GAP_MS = 60_000;
+
+/** The most questions put before the person in an hour, every workspace together; past it, requests are declined unasked. */
+export const MAX_PROMPTS_AN_HOUR = 10;
+
+/** The requests seen, by id, so that one is never asked about twice; when each workspace was last told Not now, and last reached the
+    person; and when the person was last asked. In memory only: a request outliving the app is asked about again once, and a quit
+    clears the quiet times, which is the safer way to be wrong than a file a workspace's answers could fill. */
 export class AskMemory {
   private readonly seen = new Set<string>();
   private readonly notNow = new Map<string, number>();
+  private readonly reached = new Map<string, number>();
+  private prompts: number[] = [];
+
+  /** The gap and the hour's most are the constants above; a test gives others. */
+  constructor(private readonly gapMs = ASK_GAP_MS, private readonly maxPrompts = MAX_PROMPTS_AN_HOUR) {}
+
+  /** A request of this workspace reached the person, by a question or an open, at this time. */
+  answered(key: string, at: number): void { this.reached.set(key, at); }
+
+  /** Whether this workspace's last request to reach the person was within the gap. */
+  tooSoon(key: string, at: number): boolean {
+    const t = this.reached.get(key);
+    return t !== undefined && at - t < this.gapMs;
+  }
+
+  /** The person was asked, at this time. */
+  prompted(at: number): void { this.prompts = [...this.prompts.filter((t) => at - t < 3_600_000), at]; }
+
+  /** Whether another question may be put before the person: fewer than the hour's most in the last hour. */
+  mayPrompt(at: number): boolean { return this.prompts.filter((t) => at - t < 3_600_000).length < this.maxPrompts; }
 
   /** True the first time an id is given (and remembers it); false after. At most 200 ids are kept, the oldest let go first. */
   first(id: string): boolean {
