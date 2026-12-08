@@ -148,6 +148,62 @@ only wires them in.
   - *What it does not guard against.* Any program in the workspace can make a request; the workspace is the unit the person says yes
     to. Anything there that reads the request can answer it too, and so mislead the workspace's own agent; that opens nothing. The
     question brings Oerba's window forward, as the consent's does, and at most ten times an hour.
+- **Build in Dev Panel, a workspace's Swift app** (0.13.0; `src/present/swift.ts`, the rules; `src/sim/swiftbuild.ts`, the copy and the
+  build; the press and its watch in `src/present/presence.ts`). A workspace's `lab ios` serves one Xcode project's files on the *Swift
+  port*, 17358, inside the workspace; this app reads them at that port's door and builds them on this Mac, and the workspace never
+  reaches the Mac. That rests on the same two walls as a workspace's request (above). More of the workspace's code runs here than an
+  Expo app's: the project's build phases and its packages' plugins and macros run during the build, as the person and outside any
+  simulator, then the app in the simulator. They reach what the person reaches: their files, the network, what runs on this Mac. The
+  once-per-workspace question names the build, and is asked before anything of the workspace is fetched.
+  - *Offered and pressed.* Only for a running workspace of the person's own whose listening ports, as On-Demand said them, include the
+    Swift port: from the app's own menu bar item and Dock menu (Build in Dev Panel), Oerba's Dev Panel button for that workspace when
+    no Metro listens there (asked by Oerba's own script with the app's key after a press, as above), and the panel's device picker
+    while the panel shows that workspace's Swift app, and choosing the panel's iOS tab in that workspace's room. No workspace and no agent starts a build: a workspace's request (above) is for
+    Metro's ports on Android alone.
+  - *What is read, and where.* `GET /swift`, `/swift/list` and `/swift/file?path=<path>` at
+    `https://17358--main--<workspace>--<owner>.ondemand.oerba.dev`, built by the forwards' own rule (`upstreamName`), as the person,
+    with no credential of the session's, no redirects, a timeout, and a cap: 4 KB for the summary, 4 MB for the list, and each file
+    exactly the size the list gave. The summary and the list are version 1's keys exactly (`parseSummary`, `parseList`), and anything
+    else is refused whole: the project a relative path ending `.xcodeproj` or `.xcworkspace`, no part of it beginning with `-`; its
+    scheme null or a plain name beginning with a letter or digit, so that it is never read as an option; at most 20,000 files, 50 MB
+    each and 500 MB together; each path relative and `/`-separated, with no empty, `.` or `..` part and no control character, at most
+    1,024 characters; sorted; no two the same on a Mac's disk, which tells neither case nor Unicode's two spellings of an accent
+    apart; and no file inside another's path.
+  - *Where it is written.* Only in the app's own folder for that workspace, `<the app's data>/swift/<owner>--<name>`: `src` the copy,
+    `dd` Xcode's DerivedData, and `files.json`, the record of what this app wrote. Each file fetched is checked against the list's
+    SHA-256 and size, written under a new name of its own beside its place (`O_EXCL`, so nothing there is followed) and renamed into
+    it, 0644, or 0755 where the list says its owner may execute it. A link or file where a folder belongs, or a folder where a file
+    belongs, is taken away first: the build runs as the person and could plant one, so nothing is written through one. Only a file
+    the record says this app wrote, under the copy, is removed. After the first build only what changed is fetched, and a file
+    changed on the Mac since (its size or time) is fetched again. No git runs: a workspace writes its clone's git config, which can
+    make git run programs.
+  - *What it runs*, each by `execFile` with an absolute program, fixed words and no shell: `/usr/bin/xcrun xcodebuild -list -json
+    -project|-workspace <the copy's project>` when `lab ios` named no scheme (2 minutes); `/usr/bin/xcrun xcodebuild
+    -project|-workspace <the copy's project> -scheme <scheme> -destination id=<udid> -derivedDataPath <dd> -configuration Debug -quiet
+    CODE_SIGNING_ALLOWED=NO build` (20 minutes, 32 MB of output); then, on the device chosen by Open in Dev Panel's own rules and
+    calls (above), `/usr/bin/plutil -extract CFBundleIdentifier raw -o - <app>/Info.plist`, `simctl install <udid> <app>` and `simctl
+    launch --terminate-running-process <udid> <bundle id>`. The app is found in the copy's DerivedData alone, a real folder; its
+    bundle id is held to a bundle id's shape. Xcode's own checks of package plugins and macros are left on (no
+    `-skipPackagePluginValidation`, no `-skipMacroValidation`), so a package's plugin or macro runs only once the person has trusted
+    it in Xcode.
+  - *A save rebuilds it.* While the panel is open in that workspace's room and shows its Swift app, or that app's failed build, the
+    app reads `/swift` every two seconds, and a new digest that holds for one more read is copied and built again on the panel's
+    device, with no question (the yes kept: without it, the watch stops). Forget ends the watch, as does the panel closing, or
+    showing another room, another tab or another app, so a save never takes the panel from what the person turned to; choosing the
+    iOS tab again in that room builds it afresh. One press at a time, as every device press.
+  - *What is sent back.* `POST /swift/result` to the same door: version 1, the digest built, whether it built, and at most 40 lines of
+    at most 300 characters, under 64 KB: xcodebuild's error lines alone, each path in the copy made relative to the project and the
+    copy's folder, DerivedData and the person's home each named `~`, control characters made spaces; or the one sentence why (no
+    scheme, no app made, the simulator would not install it). Paths outside the person's home, such as Xcode's own, are left as
+    they are. Its reply's body is never read. So what the workspace learns is when the person built, whether it built, the errors in
+    its own files, and which Xcode built it.
+  - *The Swift port is no dev server.* It is kept out of every list a forward or a page is chosen from, and the relay refuses a
+    forward of it, as the asking port's: a forward would hand the project's files to any page on this Mac.
+  - *Forget* quits each Swift app this app launched (`simctl terminate <udid> <bundle id>`), as it quits Expo Go, and ends the watch;
+    the next press asks again. The copies stay in the app's folder, written over at the next build.
+  - *What it does not guard against.* What the project's code does as the person while it builds or runs: that is what the question
+    says yes to. A second macOS account to build in, which would keep the person's files from it, is not built yet.
+  - *The self-test* stands in for the workspace's door, xcodebuild and `simctl`, and copies into its own scratch folder.
 - **Set up a device** (0.9.0; `src/devsetup/`). Each platform's tab of the dev panel (0.11.0; the Device tab before it) shows its platform's steps when the Mac cannot yet run that platform's devices (no Xcode or no iPhone simulator; no SDK or no emulator), or when the device picker's **Set up iOS…** or **Set up Android…** is chosen; it lists the steps to set up iOS and Android, ticks each when it sees it done, and gives a prompt for the person's own agent. It **only reads**:
   - *What it runs*, each by `execFile` with an absolute program, fixed words, no shell, a timeout and an output cap, through the same runner as Open in Dev Panel: `/usr/bin/xcode-select -p`, `/usr/bin/xcodebuild -license check`, `/usr/bin/xcodebuild -checkFirstLaunchStatus`, and `/usr/bin/xcrun simctl list runtimes --json` and `list devices --json`. None changes anything. It runs them once when the screen is opened, then every five seconds while it is in sight (on a platform's tab, the panel in its room), and not while it is not; it stops when the panel closes. Its words from the bar are taken only while it is in sight.
   - *What it reads of the disk*: whether names exist, never what a file holds: the names in `/Applications`, Android Studio there or in `~/Applications`, Homebrew's `brew` in its two places, and in the Android SDK's folder (`ANDROID_HOME`, `ANDROID_SDK_ROOT` or `~/Library/Android/sdk`, taken only when its path is plain: letters, digits, spaces, `._/-`, and no `..`) `adb`, `emulator`, the SDK licence's file, the command-line tools, `platforms/android-NN` and `system-images/*/*/arm64-v8a`; and the names of `*.ini` files in the emulators' folder (`ANDROID_AVD_HOME`, when absolute, or `~/.android/avd`).

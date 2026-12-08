@@ -4,9 +4,11 @@
 
 import { app, globalShortcut, Menu, nativeImage, Notification, Tray, type MenuItemConstructorOptions } from "electron";
 import path from "node:path";
+import { homedir } from "node:os";
 import { readWho } from "../setup/who";
 import { buildMenu, labelsOf, type Action, type MenuItem } from "./menu";
-import { getJsonObject, postJson, type PresentFetch } from "./fetch";
+import { getBytes, getJsonObject, postJson, type PresentFetch } from "./fetch";
+import { MAX_LIST_BYTES, parseList, parseSummary, resultBody, swiftUrl, type SwiftFile } from "./swift";
 import { answerBody, AskMemory, askUrl, ASK_PORT, MAX_ASK_BYTES, parseAsk, type Answer, type Ask } from "./ask";
 import { badgeText, decide, freshMemory, Limiter, type Item, type Memory } from "./notify";
 import { approvedOpen, localAddress, WEB_PORTS } from "../policy/browser";
@@ -14,7 +16,8 @@ import { workspaceRoute } from "./routes";
 import { clean } from "./text";
 import { parseNow, roomStopped, type NowModel, type Workspace } from "./now";
 import type { RelayManager } from "../relay/manager";
-import { describe, expoHint, METRO_PORTS, pickerGroups, runtimeLabel } from "../sim/decide";
+import { describe, expoHint, METRO_PORTS, pickerGroups, runtimeLabel, SWIFT_PORT } from "../sim/decide";
+import { buildAndRun, copyFiles, quitSwiftApps, swiftFolder, swiftTools } from "../sim/swiftbuild";
 import { listDevices, OnePress, openInSimulator, quitExpoGo, readyDevice, simulator } from "../sim/run";
 import { avdId, avdOf, describeAndroid, pickerEmulators, platformOf, type Emulator, type Platform } from "../sim/android";
 import { android, listEmulators, openOnEmulator, quitExpoGoOnEmulators, readyEmulator } from "../sim/android-run";
@@ -99,6 +102,8 @@ export interface Deps {
   memory: DeviceMemory;
   /** Reads a workspace's listening ports from On-Demand (src/present/ports.ts); null reads none, and the menu offers the usual ports. */
   ports: PortsReader | null;
+  /** The app's own folder for workspaces' Swift projects (0.13.0; src/sim/swiftbuild.ts), or none: then Swift is not offered. */
+  swiftBase?: string;
 }
 
 /** Whether the person lets a workspace's code run on this Mac's devices: in the iOS Simulator, where it can read the Mac's files, and in
@@ -168,6 +173,37 @@ export class Presence {
   /** How a workspace's request is read and answered: at its asking port's own door, as the person, by Deps' fetch, with the same
       timeout and no redirects as the presence's other reads, and the request at most MAX_ASK_BYTES. Replaced only by the self-test,
       so that a run never reaches On-Demand. */
+  /** The workspaces serving a Swift project to this app (0.13.0; `lab ios`, src/present/swift.ts), by wsKey, as the last read of
+      each said: offered Build in Dev Panel, and never a forward. */
+  swiftReady = new Set<string>();
+  /** Each workspace's Swift app this app launched, by wsKey, so that Forget quits it as it quits Expo Go. */
+  private readonly launched = new Map<string, { udid: string; bundleId: string }>();
+  /** The workspace whose Swift app the panel is building or showing, watched for a save: the digest last built (or tried), and the
+      one last read. */
+  private swiftWatch: { owner: string; name: string; tried: string; last: string; timer: ReturnType<typeof setTimeout> | null } | null = null;
+  /** How often the watch reads the project's digest; the self-test calls swiftTick itself. */
+  swiftWatchMs = 2000;
+  /** How a workspace's Swift project is read and its builds' outcomes sent: at its Swift port's own door, as the person, by Deps'
+      fetch, with the same timeouts, caps and no redirects as the other reads. The self-test replaces it. */
+  swiftIo = {
+    summary: (owner: string, name: string): Promise<Record<string, unknown> | null> => {
+      const url = swiftUrl(owner, name, "swift");
+      return url === null ? Promise.resolve(null) : getJsonObject(this.d.fetchFn, url, 8000, 4096);
+    },
+    list: (owner: string, name: string): Promise<Record<string, unknown> | null> => {
+      const url = swiftUrl(owner, name, "swift/list");
+      return url === null ? Promise.resolve(null) : getJsonObject(this.d.fetchFn, url, 30_000, MAX_LIST_BYTES);
+    },
+    file: (owner: string, name: string, f: SwiftFile): Promise<Buffer | null> => {
+      const url = swiftUrl(owner, name, { file: f.path });
+      return url === null ? Promise.resolve(null) : getBytes(this.d.fetchFn, url, f.size);
+    },
+    result: (owner: string, name: string, body: string): Promise<boolean> => {
+      const url = swiftUrl(owner, name, "swift/result");
+      return url === null ? Promise.resolve(false) : postJson(this.d.fetchFn, url, body);
+    },
+  };
+
   askIo = {
     read: (owner: string, name: string): Promise<Record<string, unknown> | null> => {
       const url = askUrl(owner, name, "request");
@@ -299,15 +335,19 @@ export class Presence {
     }));
     const listening = new Map<string, number[]>();
     const asking: { owner: string; name: string }[] = [];
+    const swiftReady = new Set<string>();
     for (const r of readings) {
       const k = wsKey(r.owner, r.name);
       if (stopped.has(k)) continue;
+      // A workspace serving its Swift project (0.13.0): offered Build in Dev Panel; a read that failed keeps what was known.
+      if (r.ports ? r.ports.includes(SWIFT_PORT) : this.swiftReady.has(k)) swiftReady.add(k);
       const known = r.ports ?? this.listening.get(k);
       if (r.ports?.includes(ASK_PORT)) asking.push({ owner: r.owner, name: r.name });
       // The asking port is a request to this app, never a dev server: it is kept out of every list a forward or a page is chosen from.
-      if (known) listening.set(k, known.filter((p) => p !== ASK_PORT));
+      if (known) listening.set(k, known.filter((p) => p !== ASK_PORT && p !== SWIFT_PORT));
     }
     this.listening = listening;
+    this.swiftReady = swiftReady;
     // Not awaited: the person may take their time over the question, and the cycle goes on meanwhile.
     if (asking.length > 0) void this.readAsks(asking).catch(() => undefined);
     const showing = this.d.panel?.context() ?? null;
@@ -416,7 +456,7 @@ export class Presence {
   }
 
   private render(): void {
-    this.menu = buildMenu({ inOerba: this.inOerba, now: this.now, loginItem: app.getLoginItemSettings().openAtLogin, paletteKey: this.keys.palette, chatKey: this.keys.chat, update: this.update, forwards: this.d.relay.list(), listening: this.listening, devPanel: this.d.panel ? { open: this.d.panel.isOpen(), allowed: this.d.memory.allowedCount() } : undefined });
+    this.menu = buildMenu({ inOerba: this.inOerba, now: this.now, loginItem: app.getLoginItemSettings().openAtLogin, paletteKey: this.keys.palette, chatKey: this.keys.chat, update: this.update, forwards: this.d.relay.list(), listening: this.listening, swift: this.d.panel && this.d.swiftBase ? this.swiftReady : undefined, devPanel: this.d.panel ? { open: this.d.panel.isOpen(), allowed: this.d.memory.allowedCount() } : undefined });
     this.tray?.setContextMenu(Menu.buildFromTemplate(this.menu.map((m) => this.toNative(m))));
     // The Dock icon carries the same pieces of the same menu (so a notch cannot hide them): open, workspaces with their forwards, new chat.
     // The Dock has its own Quit.
@@ -648,6 +688,12 @@ export class Presence {
     const panel = this.d.panel;
     if (!panel?.isOpen() || !this.choices.has(choiceKey(udid))) return;
     const ctx = panel.context();
+    // A Swift app (0.13.0) is built again for the iPhone chosen; it runs on no emulator.
+    if (ctx?.remote === SWIFT_PORT) {
+      if (platformOf(udid) === "ios") await this.buildSwift(ctx.owner, ctx.name, udid);
+      else panel.say("A Swift app runs on an iPhone simulator alone.");
+      return;
+    }
     if (ctx) { await this.openInSimulator(ctx.owner, ctx.name, ctx.remote, udid); return; }
     // No app in the panel: the device alone, booted if it must be, and shown.
     await this.simPress.run(async () => {
@@ -711,6 +757,8 @@ export class Presence {
     const w = this.runningOf(panel.browseKey());
     const port = w ? METRO_PORTS.find((p) => this.listening.get(wsKey(w.owner, w.name))?.includes(p)) : undefined;
     if (w && port !== undefined) await this.openInSimulator(w.owner, w.name, port);
+    // A workspace serving its Swift project and no Metro (0.13.0): on iOS, its app is built and shown, as Metro's is opened.
+    else if (w && platform === "ios" && this.d.swiftBase && this.swiftReady.has(wsKey(w.owner, w.name))) await this.buildSwift(w.owner, w.name);
     else await this.simPress.run(() => this.startDevice(panel));
     // Not Now to running the workspace's code here: nothing started, and the bar says what may be done.
     if (panel.isOpen() && panel.tab() === platform && panel.device() === null && !this.simPress.running) panel.say("Choose a device above to start one.");
@@ -808,12 +856,121 @@ export class Presence {
     // its own room closes it, and in another room moves it there, to that room's web page; closed, it opens there, starting no device
     // (toggleDevPanel).
     const onDevice = panel.tab() !== "browser";
+    // A workspace serving its Swift project and no Metro (0.13.0): its app is built and shown, as Metro's is opened.
+    const swift = !!w && port === undefined && !!this.d.swiftBase && this.swiftReady.has(wsKey(w.owner, w.name));
     const ours = panel.isOpen() && (mine === null || panel.room() === null || panel.room() === mine);
-    if (ours && !(onDevice && w && port !== undefined && panel.context() === null)) { await panel.close(); this.render(); return; }
+    if (ours && !(onDevice && w && (port !== undefined || swift) && panel.context() === null)) { await panel.close(); this.render(); return; }
     if (onDevice && w && port !== undefined) { await this.openInSimulator(w.owner, w.name, port); return; }
+    if (onDevice && w && swift) { await this.buildSwift(w.owner, w.name); return; }
     // Not while a press runs: its app, arriving after, would take the panel back to its own room behind the person's back.
     if (panel.isOpen()) { if (this.simPress.running) return; panel.adopt(mine); this.render(); return; }
     await this.toggleDevPanel(mine);
+  }
+
+  /** Build in Dev Panel (0.13.0): a workspace's Swift project, served by its `lab ios`, read at its door, copied into the app's own
+      folder, built with Xcode for the panel's iPhone, installed, launched and shown in the panel; its outcome sent back to `lab ios`.
+      Asked once for each workspace first, as a press of Open in Dev Panel is: the app and its build's own code run on this Mac, as the
+      person. `quiet` is the watch's rebuild after a save, which asks nothing: without the yes (Forget pressed since) it stops. One
+      press at a time, as every device press. */
+  async buildSwift(owner: string, name: string, udid: string | null = null, opts: { quiet?: boolean } = {}): Promise<void> {
+    const panel = this.d.panel;
+    const base = this.d.swiftBase;
+    if (!panel || !base || upstreamName(SWIFT_PORT, name, owner) === null) return;
+    const route = workspaceRoute(owner, name) ?? "#/";
+    await this.simPress.run(async () => {
+      if (!this.d.memory.isAllowed(owner, name)) {
+        if (opts.quiet) { this.stopSwiftWatch(); return; }
+        const forgets = this.forgets;
+        if (!(await consent.ask(owner, name)) || this.forgets !== forgets) return;
+        this.d.memory.allow(owner, name);
+        this.render();
+      }
+      panel.useTab("ios");
+      const room = workspaceKey(owner, name);
+      if (room !== null) {
+        if (panel.here() !== room) this.d.openRoute(route);
+        panel.belongTo(room);
+      }
+      // The device: the one chosen; else the one the panel shows, else the one last used for this workspace or on the iOS tab, if an
+      // iPhone; else iOS's own choice.
+      const fits = (r: { udid: string; name: string } | null | undefined): { udid: string; name: string } | null => (r && platformOf(r.udid) === "ios" ? r : null);
+      const pick = udid !== null ? { udid, name: this.choices.get(choiceKey(udid)) ?? null } : fits(panel.device()) ?? fits(this.d.memory.get(owner, name)) ?? fits(this.d.memory.getPanel("ios"));
+      const deviceName = pick?.name ?? null;
+      panel.loading(clean(`Reading ${name}'s Swift project…`, 120), deviceName);
+      const summary = parseSummary(await this.swiftIo.summary(owner, name).catch(() => null));
+      const list = summary === null ? null : parseList(await this.swiftIo.list(owner, name).catch(() => null));
+      if (summary === null || list === null) { panel.say(clean(`${name} is not serving a Swift project now: run lab ios in its project's folder, then press again.`, 200)); return; }
+      if (!list.files.some((f) => f.path.startsWith(`${summary.project}/`))) { panel.say(clean(`${summary.project} is not among the files ${name} serves.`, 200)); return; }
+      this.watchSwift(owner, name, list.digest);
+      const dir = swiftFolder(base, owner, name);
+      const copied = await copyFiles(dir, list, (f) => this.swiftIo.file(owner, name, f), (done, of) => panel.loading(clean(`Copying ${name}'s files… ${done} of ${of}`, 120), deviceName))
+        .catch(() => ({ ok: false as const, why: "its files could not be written on this Mac", again: false }));
+      if (!copied.ok) {
+        // A file changed while it was copied is copied again at the save's next digest, which the watch reads.
+        if (copied.again) { const w = this.swiftWatch; if (w) w.tried = ""; }
+        panel.say(clean(`${name}: ${copied.why}${copied.again ? "; copying again" : ""}.`, 200));
+        return;
+      }
+      const ready = await readyDevice(simulator.run, pick?.udid ?? null);
+      if (ready.kind === "no-xcode" || ready.kind === "no-iphone") { panel.setup("ios"); return; }
+      if (ready.kind !== "ready") { panel.say(`${describe({ kind: ready.kind }).title}.`); return; }
+      const seen = { udid: ready.device.udid, name: clean(ready.device.name, 60) || "iPhone" };
+      panel.loading(clean(`Building ${name} for ${seen.name}…`, 120), seen.name);
+      const built = await buildAndRun(simulator.run, swiftTools.build, { dir, project: summary.project, scheme: summary.scheme, udid: seen.udid, home: homedir() })
+        .catch(() => ({ ok: false as const, why: "the build could not be run", lines: [] as string[] }));
+      // The outcome goes back to lab ios, where the person or their agent reads it; not awaited, and its failure is nothing here.
+      void this.swiftIo.result(owner, name, resultBody(list.digest, built.ok, built.ok ? [] : built.lines.length > 0 ? built.lines : [built.why])).catch(() => false);
+      if (!built.ok) { panel.say(clean(`${name} did not build: ${built.why}`, 200)); return; }
+      this.launched.set(wsKey(owner, name), { udid: seen.udid, bundleId: built.bundleId });
+      this.d.memory.set(owner, name, seen);
+      this.d.memory.setPanel(seen);
+      await panel.show(seen.udid, seen.name, { owner, name, remote: SWIFT_PORT });
+    });
+    this.render();
+  }
+
+  /** Watches a workspace's Swift project for a save while the panel is that workspace's, showing its Swift app or nothing yet (a
+      build that failed): its digest read every swiftWatchMs, and a new one built once it has held for one more read, so that a save
+      of many files is built once. A press for another workspace's moves the watch there. */
+  private watchSwift(owner: string, name: string, digest: string): void {
+    const w = this.swiftWatch;
+    if (w && wsKey(w.owner, w.name) === wsKey(owner, name)) { w.tried = digest; w.last = digest; return; }
+    this.stopSwiftWatch();
+    const next = { owner, name, tried: digest, last: digest, timer: null as ReturnType<typeof setTimeout> | null };
+    this.swiftWatch = next;
+    this.scheduleSwiftTick(next);
+  }
+
+  private scheduleSwiftTick(w: NonNullable<Presence["swiftWatch"]>): void {
+    if (this.swiftWatch !== w) return;
+    w.timer = setTimeout(() => { void this.swiftTick().finally(() => this.scheduleSwiftTick(w)); }, this.swiftWatchMs);
+  }
+
+  /** One read of the watched project's digest, and a rebuild if a save has settled. */
+  async swiftTick(): Promise<void> {
+    const w = this.swiftWatch;
+    const panel = this.d.panel;
+    if (!w || !panel) return;
+    const ctx = panel.context();
+    const ours = ctx === null || (ctx.remote === SWIFT_PORT && wsKey(ctx.owner, ctx.name) === wsKey(w.owner, w.name));
+    // The panel closed, in another room, on another tab or showing another app: the watch ends, and a press or the iOS tab chosen
+    // again starts it afresh, so a save never takes the panel from what the person turned to.
+    if (!panel.isOpen() || panel.tab() !== "ios" || panel.room() !== workspaceKey(w.owner, w.name) || !ours) { this.stopSwiftWatch(); return; }
+    if (this.simPress.running) return;
+    const s = parseSummary(await this.swiftIo.summary(w.owner, w.name).catch(() => null));
+    if (s === null || this.swiftWatch !== w) return;
+    const settled = s.digest === w.last;
+    w.last = s.digest;
+    if (settled && s.digest !== w.tried) {
+      w.tried = s.digest;
+      const shown = panel.device();
+      await this.buildSwift(w.owner, w.name, shown && platformOf(shown.udid) === "ios" ? shown.udid : null, { quiet: true });
+    }
+  }
+
+  private stopSwiftWatch(): void {
+    if (this.swiftWatch?.timer) clearTimeout(this.swiftWatch.timer);
+    this.swiftWatch = null;
   }
 
   /** Every workspace's yes to run on this Mac's devices let go (the menu's Forget item): each is asked again before it next opens there.
@@ -822,6 +979,7 @@ export class Presence {
       each. Waits for a press under way, so the stop is never dropped. */
   async forgetAllowed(): Promise<void> {
     this.forgets++;
+    this.stopSwiftWatch();
     const written = this.d.memory.forgetAllowed();
     this.render();
     try {
@@ -830,7 +988,13 @@ export class Presence {
         while (this.simPress.running) await new Promise((r) => setTimeout(r, 100));
         const done = await this.simPress.run(async () => {
           try { if (this.d.panel?.isOpen()) await this.d.panel.close(); }
-          finally { await quitExpoGo(simulator.run); await quitExpoGoOnEmulators(android.deps).catch(() => undefined); }
+          finally {
+            await quitExpoGo(simulator.run);
+            await quitExpoGoOnEmulators(android.deps).catch(() => undefined);
+            // Each workspace's Swift app this app launched (0.13.0), quit as Expo Go is.
+            await quitSwiftApps(simulator.run, [...this.launched.values()]).catch(() => undefined);
+            this.launched.clear();
+          }
         });
         if (done.ran) break;
       }
@@ -853,6 +1017,7 @@ export class Presence {
     else if (a.type === "restart") this.d.restartForUpdate();
     else if (a.type === "forward") void this.startForward(a.owner, a.name, a.port);
     else if (a.type === "simulator") void this.openInSimulator(a.owner, a.name, a.port);
+    else if (a.type === "swift") void this.buildSwift(a.owner, a.name);
     else if (a.type === "device") void this.pickDevice(a.udid);
     else if (a.type === "web-port") void this.pickWebPort(a.owner, a.name, a.port);
     else if (a.type === "dev-panel") void this.toggleDevPanel();

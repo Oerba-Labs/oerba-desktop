@@ -3,7 +3,7 @@
 
 import dgram from "node:dgram";
 import http from "node:http";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { app, autoUpdater as squirrel, BrowserWindow, ipcMain, nativeTheme, session, webContents, WebContentsView, type WebPreferences } from "electron";
 import type { Config } from "./config";
@@ -18,6 +18,9 @@ import { AskMemory, ASK_PORT } from "./present/ask";
 import type { Item } from "./present/notify";
 import { desktop, external, refusals, setRole } from "./shell/hardening";
 import { simulator, type Runner } from "./sim/run";
+import { SWIFT_PORT } from "./sim/decide";
+import { swiftTools } from "./sim/swiftbuild";
+import { sha256 } from "./present/swift";
 import { android, type AndroidDeps } from "./sim/android-run";
 import type { SimPanel } from "./sim/panel";
 import type { DevSetup } from "./devsetup/controller";
@@ -1070,6 +1073,146 @@ export async function runSelftest(h: Hooks): Promise<void> {
         presence.ports = null;
         presence.listening = new Map();
         simulator.run = realRun;
+      }
+    }
+
+    // 4h''. Build in Dev Panel (0.13.0). A workspace serving its Swift project (`lab ios`; here a stand-in for its door) is offered the
+    // press, and its port as no forward. The press asks the once-per-workspace question, copies the files into the app's own folder,
+    // builds with fixed words (xcodebuild a stand-in that makes an empty app), installs and launches it on the panel's iPhone, shows it
+    // as the workspace's Swift app, and sends the outcome back. A save settled over two reads rebuilds, fetching only what changed; a
+    // build that fails is said in the panel and sent back with the project's own paths; Forget quits the app it launched and ends the
+    // watch. Nothing reaches a workspace, Xcode or a simulator.
+    {
+      await fetch(`${h.policy.oerbaOrigin}/__now/running`, { method: "POST" });
+      const panel = h.getPanel();
+      const realRun = simulator.run;
+      const realBuild = swiftTools.build;
+      const realIo = presence.swiftIo;
+      const realServer = panel?.server;
+      const realWatch = presence.swiftWatchMs;
+      const SIM = "5E5E5E5E-0000-4000-8000-5E5E5E5E5E5E";
+      const ran: string[] = [];
+      const builds: string[][] = [];
+      const fetched: string[] = [];
+      const results: Record<string, unknown>[] = [];
+      let fail = false;
+      let serving = true;
+      const bodies: Record<string, string> = { "Demo.xcodeproj/project.pbxproj": "// pbx", "Demo/App.swift": "import SwiftUI", "scripts/phase.sh": "#!/bin/sh\n" };
+      const listOf = (): { v: number; digest: string; files: { path: string; size: number; sha256: string; exec: boolean }[] } => {
+        const files = Object.keys(bodies).sort().map((p) => ({ path: p, size: Buffer.byteLength(bodies[p]!), sha256: sha256(Buffer.from(bodies[p]!)), exec: p.endsWith(".sh") }));
+        return { v: 1, digest: sha256(Buffer.from(JSON.stringify(files))), files };
+      };
+      const builtOnly = (): string[][] => builds.filter((b) => b.at(-1) === "build");
+      try {
+        presence.swiftWatchMs = 3_600_000;   // the watch's reads are made by hand below
+        simulator.run = async (file, args) => {
+          ran.push([file, ...args].join(" "));
+          const a = args.join(" ");
+          if (a === "simctl list devices --json") return { code: 0, stdout: JSON.stringify({ devices: { "com.apple.CoreSimulator.SimRuntime.iOS-26-5": [{ udid: SIM, isAvailable: true, deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro", state: "Booted", name: "iPhone 17 Pro" }] } }) };
+          if (file === "/usr/bin/plutil") return { code: 0, stdout: "dev.example.demo\n" };
+          return { code: 0, stdout: "" };
+        };
+        swiftTools.build = async (file, args) => {
+          builds.push([file, ...args]);
+          if (args.includes("-list")) return { code: 0, out: JSON.stringify({ project: { schemes: ["Demo"] } }) };
+          const dd = args[args.indexOf("-derivedDataPath") + 1]!;
+          if (fail) return { code: 65, out: `${path.dirname(dd)}/src/Demo/App.swift:1:8: error: no such module 'Nope'\n** BUILD FAILED **` };
+          mkdirSync(path.join(dd, "Build", "Products", "Debug-iphonesimulator", "Demo.app"), { recursive: true });
+          return { code: 0, out: "" };
+        };
+        presence.swiftIo = {
+          summary: async () => {
+            if (!serving) return null;
+            const l = listOf();
+            return { v: 1, project: "Demo.xcodeproj", scheme: null, files: l.files.length, bytes: l.files.reduce((n, f) => n + f.size, 0), digest: l.digest };
+          },
+          list: async () => (serving ? listOf() : null),
+          file: async (_o, _n, f) => { fetched.push(f.path); return Buffer.from(bodies[f.path] ?? ""); },
+          result: async (_o, _n, body) => { results.push(JSON.parse(body) as Record<string, unknown>); return true; },
+        };
+        if (panel) panel.server = { running: null, alive: false, start: async () => ({ why: "a stand-in starts nothing" }), stop: async () => undefined };
+        presence.ports = async (owner, name) => (owner === "alice" && name === "demo" ? [3000, SWIFT_PORT] : null);
+        await presence.forgetAllowed();   // from no yes
+        await presence.refresh();
+        const labels = presence.labels();
+        check("a workspace serving its Swift project is offered Build in Dev Panel, and its port as no forward", labels.includes("    Build in Dev Panel") && !labels.some((l) => l.includes(String(SWIFT_PORT))), labels.join(" | "));
+
+        // No to the question: nothing is fetched or built.
+        consentAnswer = false;
+        const c0 = consentAsks.length;
+        await presence.buildSwift("alice", "demo");
+        check("the press asks the once-per-workspace question first, and a no fetches and builds nothing", consentAsks.length === c0 + 1 && fetched.length === 0 && builds.length === 0, `${consentAsks.slice(c0).join()} ${fetched.join()} ${builds.length}`);
+        consentAnswer = true;
+
+        // Yes: copied, built, installed, launched, shown and sent back.
+        await presence.buildSwift("alice", "demo");
+        const words = builtOnly()[0] ?? [];
+        const dd = words[words.indexOf("-derivedDataPath") + 1] ?? "";
+        const dir = path.dirname(dd);
+        check("  a yes copies every file into the app's own folder for the workspace, keeping a script's execute bit",
+          fetched.slice().sort().join() === Object.keys(bodies).sort().join() && dir.endsWith(path.join("swift", "alice--demo")) && dir.includes("oerba-selftest-")
+          && readFileSync(path.join(dir, "src", "Demo", "App.swift"), "utf8") === "import SwiftUI" && (statSync(path.join(dir, "src", "scripts", "phase.sh")).mode & 0o100) !== 0,
+          `${fetched.join()} ${dir}`);
+        check("  and builds it with fixed words: the copy's project, its one scheme, the iPhone by its UDID, its own DerivedData, no signing",
+          JSON.stringify(words) === JSON.stringify(["/usr/bin/xcrun", "xcodebuild", "-project", path.join(dir, "src", "Demo.xcodeproj"), "-scheme", "Demo", "-destination", `id=${SIM}`, "-derivedDataPath", dd, "-configuration", "Debug", "-quiet", "CODE_SIGNING_ALLOWED=NO", "build"]),
+          JSON.stringify(words));
+        const app = path.join(dd, "Build", "Products", "Debug-iphonesimulator", "Demo.app");
+        check("  then installs and launches the app it built on that iPhone", ran.includes(`/usr/bin/xcrun simctl install ${SIM} ${app}`) && ran.includes(`/usr/bin/xcrun simctl launch --terminate-running-process ${SIM} dev.example.demo`), ran.join(" | "));
+        const ctx = panel?.context;
+        check("  and shows it in the panel as the workspace's Swift app", panel?.open === true && ctx?.remote === SWIFT_PORT && ctx.owner === "alice" && ctx.name === "demo" && panel.status.app === "demo · Swift", JSON.stringify({ ctx, app: panel?.status.app }));
+        const r1 = await until("the outcome sent back", () => results[0]);
+        check("  and sends lab ios its outcome: the digest built, and that it built", JSON.stringify(r1) === JSON.stringify({ v: 1, digest: listOf().digest, ok: true, lines: [] }), JSON.stringify(r1));
+
+        // A save: the first read sees the new digest, the second sees it held, and the build follows, fetching the one file changed.
+        bodies["Demo/App.swift"] = "import SwiftUI // saved";
+        fetched.length = 0;
+        const b1 = builtOnly().length;
+        await presence.swiftTick();
+        check("a save is not built on the read that first sees it", builtOnly().length === b1 && fetched.length === 0, String(builtOnly().length - b1));
+        await presence.swiftTick();
+        check("  and is built once it has held for one more read, fetching only the file that changed", builtOnly().length === b1 + 1 && fetched.join() === "Demo/App.swift"
+          && readFileSync(path.join(dir, "src", "Demo", "App.swift"), "utf8") === "import SwiftUI // saved", `${builtOnly().length - b1} ${fetched.join()}`);
+        await presence.swiftTick();
+        check("  and not again while nothing changes", builtOnly().length === b1 + 1);
+        check("  with no further question (the no and the yes were the two)", consentAsks.length === c0 + 2, String(consentAsks.length - c0));
+
+        // A save that does not build: said in the panel, and sent back with the project's own path alone.
+        fail = true;
+        bodies["Demo/App.swift"] = "import Nope";
+        const n2 = results.length;
+        await presence.swiftTick();
+        await presence.swiftTick();
+        const r2 = await until("the failure sent back", () => results[n2]);
+        check("a build that fails sends lab ios its errors, each path the project's own", r2.ok === false && JSON.stringify(r2.lines) === JSON.stringify(["Demo/App.swift:1:8: error: no such module 'Nope'"]) && r2.digest === listOf().digest, JSON.stringify(r2));
+        check("  and the panel says it did not build", /did not build: Demo\/App\.swift:1:8: error: no such module 'Nope'/.test(panel?.status.status ?? ""), panel?.status.status);
+        fail = false;
+
+        // Forget: the app launched is quit, the panel closed, and no save is built after.
+        ran.length = 0;
+        await presence.forgetAllowed();
+        check("Forget quits the Swift app this app launched, by its bundle id", ran.includes(`/usr/bin/xcrun simctl terminate ${SIM} dev.example.demo`) && panel?.open === false, ran.join(" | "));
+        bodies["Demo/App.swift"] = "import SwiftUI // after";
+        const b3 = builds.length;
+        await presence.swiftTick();
+        await presence.swiftTick();
+        check("  and ends the watch: a save after it builds nothing", builds.length === b3, String(builds.length - b3));
+
+        // A workspace that stopped serving: the press says so, and builds nothing.
+        serving = false;
+        const b4 = builds.length;
+        await presence.buildSwift("alice", "demo");
+        check("a press while the workspace serves no Swift project says so, and builds nothing", builds.length === b4 && /not serving a Swift project/.test(panel?.status.status ?? ""), panel?.status.status);
+      } finally {
+        consentAnswer = true;
+        simulator.run = realRun;
+        swiftTools.build = realBuild;
+        presence.swiftIo = realIo;
+        presence.swiftWatchMs = realWatch;
+        if (panel && realServer) panel.server = realServer;
+        if (panel?.open) await panel.close();
+        presence.ports = null;
+        presence.listening = new Map();
+        presence.swiftReady = new Set();
       }
     }
 

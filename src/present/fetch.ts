@@ -26,6 +26,28 @@ export async function getJsonObject(fetchFn: PresentFetch, url: string, timeoutM
   }
 }
 
+/** A GET of a file's bytes (0.13.0: a workspace's Swift project, src/present/swift.ts), held as the JSON GET is, and to exactly the
+    size the list gave: more, or fewer, is null. */
+export async function getBytes(fetchFn: PresentFetch, url: string, size: number, timeoutMs = 60_000): Promise<Buffer | null> {
+  try {
+    const res = await fetchFn(url, { signal: AbortSignal.timeout(timeoutMs), redirect: "manual", credentials: "omit", headers: { accept: "application/octet-stream" } });
+    if (res.status !== 200 || res.body === null) { await res.body?.cancel().catch(() => undefined); return null; }
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      got += value.byteLength;
+      if (got > size) { await reader.cancel(); return null; }
+      chunks.push(value);
+    }
+    return got === size ? Buffer.concat(chunks) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A POST of a JSON body (0.12.0: the answer to a workspace's request, src/present/ask.ts), held as the GET is: a timeout, no
     redirects, no credential of the session's. Whether it arrived: a 2xx. Its body is never read. */
 export async function postJson(fetchFn: PresentFetch, url: string, body: string, timeoutMs = 8000): Promise<boolean> {

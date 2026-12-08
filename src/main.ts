@@ -343,7 +343,7 @@ app.whenReady().then(() => {
       defaultId: 1,
       cancelId: 1,
       message: `Run ${name}'s code on this Mac?`,
-      detail: `Opening ${owner}/${name}'s app in the iOS Simulator or an Android emulator runs its code on this Mac, as you. In either it reaches what this Mac reaches, as you: Oerba and your other workspaces, your tailnet, and what runs on this Mac. In the iOS Simulator it can also read your files and send them anywhere. Open it only if you would run this workspace's code on this Mac yourself.\n\nYou are asked once for each workspace. Forget Workspaces Allowed to Run, in the menu bar item, asks again.`,
+      detail: `Opening ${owner}/${name}'s app in the iOS Simulator or an Android emulator, or building its Swift app with Xcode, runs its code on this Mac, as you. Wherever it runs, it reaches what this Mac reaches, as you: Oerba and your other workspaces, your tailnet, and what runs on this Mac. In the iOS Simulator, and while a Swift app builds, it can also read your files and send them anywhere. Open it only if you would run this workspace's code on this Mac yourself.\n\nYou are asked once for each workspace. Forget Workspaces Allowed to Run, in the menu bar item, asks again.`,
     });
     return r.response === 0;
   };
@@ -442,7 +442,7 @@ app.whenReady().then(() => {
     sayWeb: (status: string, loading?: boolean, label?: string) => panel?.sayWeb(status, loading, label),
     setup: (view?: SetupView) => { showWindow(); devSetup?.open(view); },
   };
-  presence = new Presence({ oerbaOrigin: config.oerbaOrigin, fetchFn: presentFetch, intervalMs: config.presentMs, windowShown: () => !!win && win.isVisible() && !win.isMinimized(), show: showWindow, openRoute, palette: openPalette, openUpdate: () => updateWindow?.show(), restartForUpdate, onIn: () => updater.start(), quit: () => app.quit(), relay, openLocal: (u) => external.open(u), panel: devPanel, memory, ports: config.selftest ? null : onDemandPorts(presentFetch) });
+  presence = new Presence({ oerbaOrigin: config.oerbaOrigin, fetchFn: presentFetch, intervalMs: config.presentMs, windowShown: () => !!win && win.isVisible() && !win.isMinimized(), show: showWindow, openRoute, palette: openPalette, openUpdate: () => updateWindow?.show(), restartForUpdate, onIn: () => updater.start(), quit: () => app.quit(), relay, openLocal: (u) => external.open(u), panel: devPanel, memory, ports: config.selftest ? null : onDemandPorts(presentFetch), swiftBase: scratch ?? app.getPath("userData") });
   presence.start();
   // The Mac's waking from sleep asks for an update too (a laptop asleep at the hour misses it).
   powerMonitor.on("resume", () => { void updater.check(); });

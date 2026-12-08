@@ -4,7 +4,7 @@ import type { NowModel } from "./now";
 import { CHAT, HOME, workspaceRoute } from "./routes";
 import { COMMON_PORTS, type ForwardInfo } from "../relay/manager";
 import { upstreamName } from "../relay/rules";
-import { METRO_PORTS } from "../sim/decide";
+import { METRO_PORTS, SWIFT_PORT } from "../sim/decide";
 import { wsKey } from "./ports";
 
 export type Action =
@@ -13,6 +13,7 @@ export type Action =
   | { type: "palette" }
   | { type: "forward"; owner: string; name: string; port: number }
   | { type: "simulator"; owner: string; name: string; port: number }
+  | { type: "swift"; owner: string; name: string }
   | { type: "device"; udid: string }
   | { type: "web-port"; owner: string; name: string; port: number }
   | { type: "dev-panel" }
@@ -51,6 +52,9 @@ export interface MenuInput {
   /** The dev panel, where this app has one: whether it is open, and how many workspaces the person has let run in the simulator.
       Absent, no Dev Panel item. */
   devPanel?: { open: boolean; allowed?: number };
+  /** The workspaces serving a Swift project to this app (0.13.0, `lab ios`), by wsKey: each offered Build in Dev Panel. Absent,
+      no such item. */
+  swift?: ReadonlySet<string>;
 }
 
 const SEP: MenuItem = { label: "", kind: "separator" };
@@ -77,7 +81,8 @@ export function buildMenu(i: MenuInput): MenuItem[] {
       const running = new Set(mine.map((f) => f.remote));
       // The ports it is listening on, when On-Demand has said; the usual ones otherwise.
       const known = i.listening?.get(wsKey(w.owner, w.name));
-      const offer = (known ? known.slice(0, MAX_PORT_ITEMS) : COMMON_PORTS).filter((p) => !running.has(p) && upstreamName(p, w.name, w.owner) !== null);
+      // The Swift port is the project's files for this app alone, never a forward (0.13.0); the presence keeps it out of `known` too.
+      const offer = (known ? known.slice(0, MAX_PORT_ITEMS) : COMMON_PORTS).filter((p) => p !== SWIFT_PORT && !running.has(p) && upstreamName(p, w.name, w.owner) !== null);
       if (mine.length > 0 || offer.length > 0) sub.push(SEP);
       for (const f of mine) sub.push({ label: `localhost:${f.local} → ${f.remote} (stop)`, action: { type: "stop", id: f.id } });
       for (const p of offer) sub.push({ label: `Open on localhost:${p}`, action: { type: "forward", owner: w.owner, name: w.name, port: p } });
@@ -86,6 +91,8 @@ export function buildMenu(i: MenuInput): MenuItem[] {
       for (const p of METRO_PORTS.filter((n) => !known || known.includes(n))) {
         if (upstreamName(p, w.name, w.owner) !== null) sub.push({ label: `Open ${p} in Dev Panel`, action: { type: "simulator", owner: w.owner, name: w.name, port: p } });
       }
+      // A workspace serving its Swift project: built on this Mac and shown in the dev panel's iPhone.
+      if (i.swift?.has(wsKey(w.owner, w.name)) && upstreamName(SWIFT_PORT, w.name, w.owner) !== null) sub.push({ label: "Build in Dev Panel", action: { type: "swift", owner: w.owner, name: w.name } });
       rows.push({ label: mine.length > 0 ? `${w.name} (localhost:${mine.map((f) => f.local).join(", ")})` : w.name, submenu: sub });
     }
     items.push(rows.length > 0 ? { label: "Workspaces", submenu: rows } : { label: "Workspaces", enabled: false });

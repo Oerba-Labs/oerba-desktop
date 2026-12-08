@@ -90,7 +90,11 @@ export function pickDevice(devices: readonly Device[], preferred: string | null 
 export const runtimeLabel = (v: readonly number[]): string => `iOS ${(v[2] ? v.slice(0, 3) : v.slice(0, 2)).join(".")}`;
 
 /** What the dev panel's bar says it shows: the workspace and its Metro port, "demo · Metro 8081". */
-export const appLabel = (workspace: string, port: number): string => `${workspace} · Metro ${port}`;
+/** The port a workspace's `lab ios` serves its Swift project's files on (0.13.0; src/present/swift.ts): never a forward, never
+    Metro's, and in the bar's label a Swift app rather than a port. */
+export const SWIFT_PORT = 17358;
+
+export const appLabel = (workspace: string, port: number): string => (port === SWIFT_PORT ? `${workspace} · Swift` : `${workspace} · Metro ${port}`);
 
 /** The most devices the picker lists: a Mac with many runtimes has hundreds, and a menu that long is no use. */
 export const MAX_PICKER = 60;

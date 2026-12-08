@@ -1,0 +1,196 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, symlinkSync, statSync, lstatSync, mkdirSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { errorLines, parseList, parseSummary, plan, projectPath, relPath, resultBody, schemeName, sha256, swiftUrl, MAX_FILE_BYTES, type SwiftFile, type SwiftList } from "../src/present/swift";
+import { appLabel, SWIFT_PORT } from "../src/sim/decide";
+import { buildAndRun, copyFiles, quitSwiftApps, swiftFolder, type BuildRunner } from "../src/sim/swiftbuild";
+import { RelayManager } from "../src/relay/manager";
+import { buildMenu } from "../src/present/menu";
+import type { Runner } from "../src/sim/run";
+
+const D = "a".repeat(64);
+const H = (s: string): string => sha256(Buffer.from(s));
+const file = (p: string, body: string, exec = false): SwiftFile => ({ path: p, size: Buffer.byteLength(body), sha256: H(body), exec });
+
+test("the Swift port is one number, offered as no forward, and the bar names a Swift app as such", async () => {
+  assert.equal(SWIFT_PORT, 17358);
+  assert.equal(appLabel("demo", SWIFT_PORT), "demo · Swift");
+  assert.equal(appLabel("demo", 8081), "demo · Metro 8081");
+  const m = new RelayManager({ target: () => { throw new Error("never dialled"); } });
+  const r = await m.tryStart("alice", "demo", SWIFT_PORT);
+  assert.ok("why" in r && /Swift project/.test(r.why), JSON.stringify(r));
+});
+
+test("a path is relative, plain and within the folder; a scheme can never be read as an option", () => {
+  for (const ok of ["a", "Demo/ContentView.swift", "Demo.xcodeproj/project.pbxproj", "x y/z", "ünï/cødé.swift"]) assert.equal(relPath(ok), true, ok);
+  for (const bad of ["", "/etc/hosts", "a//b", "./a", "a/./b", "../a", "a/..", "a/", "a\nb", "a\u007f", "x".repeat(1025), 7, null]) assert.equal(relPath(bad), false, String(bad));
+  for (const ok of ["Demo", "My App", "demo-2.0_x+y"]) assert.equal(schemeName(ok), true, ok);
+  for (const bad of ["-derivedDataPath", " Demo", "", "a\nb", "a;b", "x".repeat(101)]) assert.equal(schemeName(bad), false, bad);
+  assert.equal(projectPath("Demo.xcodeproj"), true);
+  assert.equal(projectPath("ios/App.xcworkspace"), true);
+  for (const bad of ["Demo", "Demo.xcodeproj/x", "-rf.xcodeproj", "a/-b.xcworkspace"]) assert.equal(projectPath(bad), false, bad);
+});
+
+test("the summary and the list are read to version 1's shape exactly, and nothing else is", () => {
+  const sum = { v: 1, project: "Demo.xcodeproj", scheme: null, files: 2, bytes: 10, digest: D };
+  assert.deepEqual(parseSummary(sum), { project: "Demo.xcodeproj", scheme: null, files: 2, bytes: 10, digest: D });
+  assert.equal(parseSummary({ ...sum, scheme: "Demo" })?.scheme, "Demo");
+  for (const bad of [{ ...sum, v: 2 }, { ...sum, project: "/abs.xcodeproj" }, { ...sum, scheme: "-x" }, { ...sum, files: 20_001 }, { ...sum, digest: "A".repeat(64) }, { ...sum, extra: 1 }]) assert.equal(parseSummary(bad), null, JSON.stringify(bad));
+  const files = [file("A.swift", "a"), file("Demo.xcodeproj/project.pbxproj", "p"), file("run.sh", "#!/bin/sh", true)];
+  assert.deepEqual(parseList({ v: 1, digest: D, files }), { digest: D, files });
+  const bads: unknown[] = [
+    [files[1], files[0]],                                   // not sorted
+    [files[0], files[0]],                                   // twice
+    [file("A.swift", "a"), file("a.swift", "b")].sort((x, y) => (x.path < y.path ? -1 : 1)),   // one file on a Mac's disk
+    [file("a", "x"), file("a/b", "y")],                     // a file inside a file
+    [{ ...files[0], exec: "yes" }],
+    [{ ...files[0], size: MAX_FILE_BYTES + 1 }],
+    [{ path: "../x", size: 1, sha256: D, exec: false }],
+    [{ ...files[0], mode: 755 }],
+  ];
+  for (const b of bads) assert.equal(parseList({ v: 1, digest: D, files: b }), null, JSON.stringify(b));
+  assert.equal(parseList({ v: 1, digest: D, files: Array.from({ length: 20_001 }, (_, i) => file(`f${String(i).padStart(6, "0")}`, "x")) }), null);
+});
+
+test("the door's addresses are the forwards' rule's, and a file's path is encoded in its query", () => {
+  assert.equal(swiftUrl("Alice", "Demo", "swift"), "https://17358--main--demo--alice.ondemand.oerba.dev/swift");
+  assert.equal(swiftUrl("alice", "demo", { file: "My Dir/a+b.swift" }), "https://17358--main--demo--alice.ondemand.oerba.dev/swift/file?path=My%20Dir%2Fa%2Bb.swift");
+  assert.equal(swiftUrl("alice", "demo", { file: "../x" }), null);
+  assert.equal(swiftUrl("alice", "a.b", "swift"), null);
+});
+
+test("a copy fetches only what changed, and removes only what it wrote", () => {
+  const list: SwiftList = { digest: D, files: [file("a", "1"), file("b", "2", true)] };
+  const had = new Map([["a", H("1")], ["b", H("2")], ["gone", H("x")]]);
+  const p = plan(had, list);
+  assert.deepEqual(p.fetch.map((f) => f.path), ["b"], "an execute bit not had is fetched again");
+  assert.deepEqual(p.remove, ["gone"]);
+});
+
+test("error lines name the project's own paths and nothing of the Mac's", () => {
+  const src = "/Users/someone/Library/Application Support/Oerba/swift/alice--demo/src";
+  const out = [
+    `${src}/Demo/ContentView.swift:12:5: error: cannot find 'Foo' in scope`,
+    "warning: not this",
+    "/Users/someone/Library/Caches/org.swift.swiftpm/x: error: package failed",
+    `xcodebuild: error: Unable to find a destination\u001b[0m`,
+    `${src}/Demo/ContentView.swift:12:5: error: cannot find 'Foo' in scope`,
+  ].join("\n");
+  const lines = errorLines(out, src, ["/Users/someone"]);
+  assert.deepEqual(lines, ["Demo/ContentView.swift:12:5: error: cannot find 'Foo' in scope", "~/Library/Caches/org.swift.swiftpm/x: error: package failed", "xcodebuild: error: Unable to find a destination [0m"]);
+  const body = JSON.parse(resultBody(D, false, Array.from({ length: 60 }, () => "x".repeat(400) + "\n")));
+  assert.equal(body.v, 1); assert.equal(body.ok, false); assert.equal(body.lines.length, 40); assert.equal(body.lines[0].length, 300);
+  assert.ok(!/[\x00-\x1f]/.test(body.lines.join("")));
+});
+
+test("the copy writes the list into the app's own folder, checks every file, keeps execute bits, and follows no link", async () => {
+  const base = mkdtempSync(path.join(tmpdir(), "oerba-swift-test-"));
+  try {
+    const dir = swiftFolder(base, "Alice", "Demo");
+    assert.equal(dir, path.join(base, "swift", "alice--demo"));
+    const bodies: Record<string, string> = { "Demo.xcodeproj/project.pbxproj": "p", "Demo/App.swift": "app", "run.sh": "#!/bin/sh\n" };
+    let fetched: string[] = [];
+    const fetch = async (f: SwiftFile): Promise<Buffer | null> => { fetched.push(f.path); return Buffer.from(bodies[f.path] ?? ""); };
+    const list = (): SwiftList => ({ digest: D, files: Object.keys(bodies).sort().map((p) => file(p, bodies[p]!, p.endsWith(".sh"))) });
+    let r = await copyFiles(dir, list(), fetch);
+    assert.deepEqual(r, { ok: true, fetched: 3, removed: 0 });
+    assert.equal(readFileSync(path.join(dir, "src", "Demo", "App.swift"), "utf8"), "app");
+    assert.ok((statSync(path.join(dir, "src", "run.sh")).mode & 0o100) !== 0, "the script keeps its execute bit");
+    assert.ok((statSync(path.join(dir, "src", "Demo", "App.swift")).mode & 0o100) === 0);
+    // Again with nothing changed: nothing fetched.
+    fetched = [];
+    r = await copyFiles(dir, list(), fetch);
+    assert.deepEqual(r, { ok: true, fetched: 0, removed: 0 });
+    // One edited, one gone, one new; and a link planted where a file goes (the build could have made one): replaced, not followed.
+    const outside = path.join(base, "outside.txt");
+    writeFileSync(outside, "keep");
+    rmSync(path.join(dir, "src", "Demo", "App.swift"));
+    symlinkSync(outside, path.join(dir, "src", "Demo", "App.swift"));
+    bodies["Demo/App.swift"] = "app2";
+    delete bodies["run.sh"];
+    bodies["Demo/New.swift"] = "new";
+    fetched = [];
+    r = await copyFiles(dir, list(), fetch);
+    assert.deepEqual(r, { ok: true, fetched: 2, removed: 1 });
+    assert.deepEqual(fetched.sort(), ["Demo/App.swift", "Demo/New.swift"]);
+    assert.equal(readFileSync(outside, "utf8"), "keep", "the link's target is untouched");
+    assert.ok(!lstatSync(path.join(dir, "src", "Demo", "App.swift")).isSymbolicLink());
+    assert.equal(readFileSync(path.join(dir, "src", "Demo", "App.swift"), "utf8"), "app2");
+    assert.ok(!existsSync(path.join(dir, "src", "run.sh")));
+    // A file whose bytes are not the list's stops the copy, to be made again.
+    const wrong = await copyFiles(dir, { digest: D, files: [...list().files, file("Z.swift", "z")] }, async (f) => Buffer.from(f.path === "Z.swift" ? "not z" : bodies[f.path] ?? ""));
+    assert.deepEqual(wrong, { ok: false, why: "Z.swift changed while it was copied", again: true });
+    // A folder made into a link to elsewhere is not followed either.
+    rmSync(path.join(dir, "src", "Demo"), { recursive: true });
+    mkdirSync(path.join(base, "elsewhere"));
+    symlinkSync(path.join(base, "elsewhere"), path.join(dir, "src", "Demo"));
+    r = await copyFiles(dir, list(), fetch);
+    assert.equal(r.ok, true);
+    assert.ok(!existsSync(path.join(base, "elsewhere", "App.swift")), "nothing was written through the link");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("the build runs fixed words with the project's scheme, finds the app in its own DerivedData, installs and launches it", async () => {
+  const base = mkdtempSync(path.join(tmpdir(), "oerba-swift-build-"));
+  const UDID = "5E5E5E5E-0000-4000-8000-5E5E5E5E5E5E";
+  try {
+    const dir = path.join(base, "w");
+    const ran: string[][] = [];
+    let fail = false;
+    let schemes = ["Demo"];
+    const build: BuildRunner = async (file, args) => {
+      ran.push([file, ...args]);
+      if (args.includes("-list")) return { code: 0, out: `note: something\n${JSON.stringify({ project: { schemes } })}` };
+      if (fail) return { code: 65, out: `${dir}/src/Demo/App.swift:3:1: error: expected '}'\n** BUILD FAILED **` };
+      const products = path.join(dir, "dd", "Build", "Products", "Debug-iphonesimulator", "Demo.app");
+      mkdirSync(products, { recursive: true });
+      return { code: 0, out: "" };
+    };
+    const calls: string[] = [];
+    const run: Runner = async (file, args) => { calls.push([file, ...args].join(" ")); return { code: 0, stdout: args[0] === "-extract" ? "dev.example.demo\n" : "" }; };
+    const ok = await buildAndRun(run, build, { dir, project: "Demo.xcodeproj", scheme: null, udid: UDID, home: "/Users/someone" });
+    assert.deepEqual(ok, { ok: true, app: path.join(dir, "dd", "Build", "Products", "Debug-iphonesimulator", "Demo.app"), bundleId: "dev.example.demo" });
+    const words = ran.find((a) => a.includes("build"))!;
+    assert.deepEqual(words, ["/usr/bin/xcrun", "xcodebuild", "-project", path.join(dir, "src", "Demo.xcodeproj"), "-scheme", "Demo", "-destination", `id=${UDID}`, "-derivedDataPath", path.join(dir, "dd"), "-configuration", "Debug", "-quiet", "CODE_SIGNING_ALLOWED=NO", "build"]);
+    assert.ok(!ran.flat().some((w) => /skip(Macro|PackagePlugin)Validation/.test(w)), "Xcode's own checks of macros and plugins are kept");
+    assert.deepEqual(calls.slice(-2), [`/usr/bin/xcrun simctl install ${UDID} ${ok.ok ? ok.app : ""}`, `/usr/bin/xcrun simctl launch --terminate-running-process ${UDID} dev.example.demo`]);
+    // Several schemes and none named: refused with the names; the project's own name is taken.
+    schemes = ["A", "B"];
+    const many = await buildAndRun(run, build, { dir, project: "Demo.xcodeproj", scheme: null, udid: UDID, home: "/" });
+    assert.ok(!many.ok && /2 schemes \(A, B\).*lab ios --scheme/.test(many.why), JSON.stringify(many));
+    schemes = ["Other", "Demo"];
+    assert.equal((await buildAndRun(run, build, { dir, project: "Demo.xcodeproj", scheme: null, udid: UDID, home: "/" })).ok, true);
+    // A failure: its first error, relative to the project.
+    fail = true;
+    const bad = await buildAndRun(run, build, { dir, project: "Demo.xcodeproj", scheme: "Demo", udid: UDID, home: "/Users/someone" });
+    assert.deepEqual(bad, { ok: false, why: "Demo/App.swift:3:1: error: expected '}'", lines: ["Demo/App.swift:3:1: error: expected '}'"] });
+    // Nothing runs for a device or project not of their shapes; the workspace's -workspace is passed as such.
+    assert.equal((await buildAndRun(run, build, { dir, project: "../x.xcodeproj", scheme: "Demo", udid: UDID, home: "/" })).ok, false);
+    assert.equal((await buildAndRun(run, build, { dir, project: "Demo.xcodeproj", scheme: "Demo", udid: "not-a-udid", home: "/" })).ok, false);
+    fail = false;
+    ran.length = 0;
+    await buildAndRun(run, build, { dir, project: "ios/App.xcworkspace", scheme: "Demo", udid: UDID, home: "/" });
+    assert.ok(ran.some((a) => a[2] === "-workspace" && a[3] === path.join(dir, "src", "ios", "App.xcworkspace")), JSON.stringify(ran));
+    // Forget quits what was launched, by its bundle id alone.
+    calls.length = 0;
+    await quitSwiftApps(run, [{ udid: UDID, bundleId: "dev.example.demo" }, { udid: UDID, bundleId: "-evil" }]);
+    assert.deepEqual(calls, [`/usr/bin/xcrun simctl terminate ${UDID} dev.example.demo`]);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("the menu offers Build in Dev Panel for a workspace serving its Swift project, and its port as no forward", () => {
+  const now = { isOwner: false, workspaces: [{ owner: "alice", name: "demo", status: "running" }], needs: [], events: [] } as never;
+  const items = buildMenu({ inOerba: true, now, loginItem: false, paletteKey: true, chatKey: true, update: null, listening: new Map([["alice/demo", [3000, SWIFT_PORT]]]), swift: new Set(["alice/demo"]), devPanel: { open: false } });
+  const ws = items.find((m) => m.label === "Workspaces")?.submenu?.find((m) => m.label === "demo")?.submenu ?? [];
+  const labels = ws.map((m) => m.label);
+  assert.ok(labels.includes("Build in Dev Panel"), labels.join("|"));
+  assert.ok(!labels.some((l) => l.includes(String(SWIFT_PORT))), labels.join("|"));
+  const none = buildMenu({ inOerba: true, now, loginItem: false, paletteKey: true, chatKey: true, update: null, listening: new Map([["alice/demo", [3000]]]), devPanel: { open: false } });
+  assert.ok(!(none.find((m) => m.label === "Workspaces")?.submenu?.find((m) => m.label === "demo")?.submenu ?? []).some((m) => m.label === "Build in Dev Panel"));
+});
