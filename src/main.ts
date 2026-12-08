@@ -419,9 +419,9 @@ app.whenReady().then(() => {
   const lastShown = memory.getPanel();
   if (lastShown) panel.setTab(platformOf(lastShown.udid), true);
   const devPanel = {
-    show: (udid: string, name: string, ctx: { owner: string; name: string; remote: number } | null, serial?: string) => { showWindow(); return panel ? panel.show(udid, name, ctx, serial) : Promise.resolve(); },
+    show: (udid: string, name: string, ctx: { owner: string; name: string; remote: number } | null, serial?: string, raise = true) => { if (raise) showWindow(); return panel ? panel.show(udid, name, ctx, serial) : Promise.resolve(); },
     close: () => panel?.close() ?? Promise.resolve(),
-    loading: (status: string, device?: string | null) => { showWindow(); panel?.loading(status, device ?? null); },
+    loading: (status: string, device?: string | null, raise = true) => { if (raise) showWindow(); panel?.loading(status, device ?? null); },
     isOpen: () => panel?.open ?? false,
     say: (status: string) => panel?.say({ status }),
     context: () => panel?.context ?? null,

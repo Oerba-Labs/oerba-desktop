@@ -166,8 +166,10 @@ only wires them in.
     each file exactly the size the list gave. The summary and the list are version 1's keys exactly (`parseSummary`, `parseList`),
     and anything else is refused whole: the project a relative path ending `.xcodeproj` or `.xcworkspace`, no part of it beginning
     with `-`; its scheme null or a plain name beginning with a letter or digit, so that it is never read as an option; at most 20,000
-    files, 50 MB each and 500 MB together; each path relative and `/`-separated, with no empty, `.` or `..` part, no control
-    character and no half of a UTF-16 pair, at most 1,024 UTF-8 bytes in at most 64 parts of at most 200 bytes; no part named as
+    files, 50 MB each and 500 MB together; each path relative and `/`-separated, with no empty, `.` or `..` part, no C0 or C1
+    control character, neither line separator (U+2028, U+2029) and no half of a UTF-16 pair, at most 768 UTF-8 bytes in at most 64
+    parts of at most 200 bytes, and, under the copy's folder on this Mac, within its PATH_MAX of 1,024 (else nothing is copied, and
+    the bar says which path); no part named as
     `lab ios` leaves out (`DerivedData`, `build`, `.build`, `.swiftpm`, `xcuserdata`, and `.git` in any case, which git on a Mac
     would read as its own); sorted by code point, as `lab ios` sorts; no two the same on a Mac's disk, which tells neither case nor
     Unicode's two spellings of an accent apart (compared folded more widely than the disk folds, so a list is refused rather than
@@ -176,49 +178,66 @@ only wires them in.
   - *Where it is written.* Only in the app's own folder for that workspace, `<the app's data>/swift/<owner>--<name>`: `src` the copy,
     `dd` Xcode's DerivedData, and `files.json`, the record of what this app wrote. Each file fetched is checked against the list's
     SHA-256 and size, written under a new name of its own beside its place (`O_EXCL`, so nothing there is followed) and renamed into
-    it, 0644, or 0755 where the list says its owner may execute it. A link or file where a folder belongs, or a folder where a file
-    belongs, is taken away first: the build runs as the person and could plant one, so nothing is written through one. Every file
-    the record says this app wrote that the list no longer has is removed, as written or changed since (a formatter or generator in
-    the build may have rewritten it), so nothing the workspace removed is built; and only through real folders, so that a link the
-    build planted never takes a removal outside the copy. After the first build only what changed is fetched, and a file changed on
-    the Mac since (its size or time) is fetched again. No git runs: a workspace writes its clone's git config, which can make git run
-    programs. Xcode and Swift's package manager write their own caches outside the folder, as any build on this Mac does (the module
-    cache, `~/Library/Caches/org.swift.swiftpm`, the macros and plugins trusted), and the simulator keeps the installed app.
-  - *What it runs*, each by `execFile` with an absolute program, fixed words and no shell: `/usr/bin/xcrun xcodebuild -list -json
+    it, 0644, or 0755 where the list says its owner may execute it. Before anything is fetched, everything in `src` the list does
+    not name is taken away, as the disk shows it, whatever the record says or whether it survived a quit: a file the workspace
+    removed (as written, or as the build rewrote it), a file the build added, a part a write cut short left, a folder none of the
+    list's files is in, and a link or file where the list wants a folder. A folder is gone down into only when the disk says it is
+    one, and a link is removed itself, never followed, so that a link the build planted never takes a removal outside the copy.
+    The record only spares a fetch: after the first build only what changed is fetched, and a file changed on the Mac since (its
+    size or time) is fetched again. A write that fails stops the copy's other writers before the copy says it failed, and the part
+    it left is removed. No git runs: a workspace writes its clone's git config, which can make git run programs. Xcode and Swift's
+    package manager write their own caches outside the folder, as any build on this Mac does (the module cache,
+    `~/Library/Caches/org.swift.swiftpm`, the macros and plugins trusted), and the simulator keeps the installed app. A build's
+    code could change the copy while no press runs; only what the yes already lets it do.
+  - *What it runs*, each with an absolute program, fixed words and no shell: `/usr/bin/xcrun xcodebuild -list -json
     -project|-workspace <the copy's project>` when `lab ios` named no scheme (10 minutes, since it fetches the project's packages
     first); `/usr/bin/xcrun xcodebuild
     -project|-workspace <the copy's project> -scheme <scheme> -destination id=<udid> -derivedDataPath <dd> -configuration Debug -quiet
-    CODE_SIGNING_ALLOWED=NO build` (20 minutes, 32 MB of output); then, on the device chosen by Open in Dev Panel's own rules and
+    CODE_SIGNING_ALLOWED=NO build` (20 minutes, 32 MB of output), each in a process group of its own; then, on the device chosen by
+    Open in Dev Panel's own rules and
     calls (above), `/usr/bin/plutil -extract CFBundleIdentifier raw -o - <app>/Info.plist`, `simctl install <udid> <app>` and `simctl
     launch --terminate-running-process <udid> <bundle id>`. The app is found in the copy's DerivedData alone, a real folder; its
     bundle id is held to a bundle id's shape. Xcode's own checks of package plugins and macros are left on (no
     `-skipPackagePluginValidation`, no `-skipMacroValidation`), so a package's plugin or macro runs only once the person has trusted
     it in Xcode.
-  - *A save rebuilds it.* While the panel is open in that workspace's room and shows its Swift app, or that app's failed build, the
-    app reads `/swift` every two seconds (while Oerba's page is at that room), and a new digest that holds for one more read is
-    copied and built again on the panel's device, with no question (the yes kept: without it, the watch stops). Forget ends the
-    watch, as does the panel closing, or showing another room, another tab or another app; choosing the iOS tab again in that room
-    builds it afresh. One press at a time, as every device press.
-  - *A press goes on only while it is wanted.* Forget pressed, the workspace's yes gone or the panel closed stop it: the copy before
-    its next file, and Xcode before it starts or, already running, there and then (SIGTERM, within a second), so the project's code
-    does not go on running after the yes is taken back; nothing is installed or shown. The panel turned to another tab or room (for
-    a rebuild after a save: also another app, or Oerba's page elsewhere) lets the build finish but holds back its install and its
-    showing, so a save never takes the panel, or the page, from what the person turned to; the save is built again once the panel
-    shows that workspace's app. A stopped press says so in the bar. A copy may take a quarter of an hour, and the next press goes on
-    from where it stopped.
+  - *A save rebuilds it.* While the panel is open in that workspace's room on the iOS tab, showing its Swift app or nothing (that
+    app's failed build), with Oerba's page at that room, the app reads `/swift` every two seconds, and a new digest that holds for
+    one more read is copied and built again on the panel's device, with no question (the yes kept: without it, the watch ends). A
+    read of the project that fails is tried again at the next reads, three times at most for one save. The watch ends with Forget,
+    the panel closing, or the panel showing another app (another workspace's, or an Expo app); on another tab, in another room, or
+    with Oerba's page elsewhere, it waits, reading nothing, and builds the latest save once the panel shows that workspace's app
+    again. A rebuild after a save never brings the window forward. A workspace that saves without end is built without end, one
+    build at a time, each the same project's code under the same yes; Forget, or closing the panel, stops it.
+  - *A press goes on only while it may.* Forget pressed, the workspace's yes gone or the panel closed stop it: the copy before its
+    next file (a file being fetched has its minute), and Xcode before it starts or, already running, within a second: SIGTERM to
+    its process group (xcodebuild, Xcode's build service, the compilers, a build phase's script and what that ran), SIGKILL five
+    seconds on; nothing is installed or launched after it. A process the build put in a new session of its own on purpose leaves
+    the group and runs on, as anything the project's code starts may, since the yes; so may a process it left running from an
+    earlier build. The press settles when xcodebuild has gone, whatever such a process holds open, so Forget, which waits for the
+    press, is never held by one.
+  - *A press takes the panel only while it is wanted there.* The panel turned to another tab or room (for a rebuild after a save:
+    also showing another app, or Oerba's page elsewhere) lets the build finish, but nothing is shown: the app is installed and
+    launched in its simulator only if the panel is still where the press was made, and is left there otherwise, the panel where
+    the person took it. What a press says (its progress, a failure, a stop) goes to that room's iOS tab alone, never to the Browser
+    tab or another room's; a rebuild after a save opens no Set up screen. A copy may take a quarter of an hour, and the next press
+    goes on from where it stopped.
   - *What is sent back.* `POST /swift/result` to the same door: version 1, the digest built, whether it built, and at most 40 lines of
     at most 300 characters, under 64 KB: xcodebuild's error lines alone, each path in the copy made relative to the project and the
-    copy's folder, DerivedData and the person's home each named `~`, control characters made spaces; or the one sentence why (no
-    scheme, no app made, the simulator would not install it). Paths outside the person's home, such as Xcode's own, are left as
-    they are. Its reply's body is never read. So what the workspace learns is when the person built, whether it built, the errors in
-    its own files, and which Xcode built it.
+    copy's folder, DerivedData, the Mac's temporary folder and the person's home each named `~`, control characters and line
+    separators made spaces; or the one sentence why (no scheme, no app made, the simulator would not install it). Paths elsewhere,
+    such as Xcode's own, and a simulator's name or UDID in Xcode's words, are left as they are. Its reply's body is never read. So
+    what the workspace learns is when the person built, whether it built, the errors in its own files, and which Xcode and
+    simulator built it.
   - *The Swift port is no dev server.* It is kept out of every list a forward or a page is chosen from, and the relay refuses a
     forward of it, as the asking port's: a forward would hand the project's files to any page on this Mac.
   - *Forget* stops a press under way (above), quits each Swift app this app launched (`simctl terminate <udid> <bundle id>`), as it
-    quits Expo Go, and ends the watch; the next press asks again. The copies stay in the app's folder, written over at the next
-    build.
+    quits Expo Go, and ends the watch; the next press asks again. The apps launched are kept in `<the app's data>/swift/
+    launched.json` too, so that Forget quits one launched before Oerba last started. Closing the panel stops a build, but leaves
+    an app already launched running in its simulator, as it leaves Expo Go: the yes is still held, and Forget is what takes it back.
+    The copies stay in the app's folder, written over at the next build.
   - *What it does not guard against.* What the project's code does as the person while it builds or runs: that is what the question
-    says yes to. A second macOS account to build in, which would keep the person's files from it, is not built yet.
+    says yes to. Xcode runs with this app's environment, as a build the person started from the Dock would. A second macOS account
+    to build in, which would keep the person's files from it, is not built yet.
   - *The self-test* stands in for the workspace's door, xcodebuild and `simctl`, and copies into its own scratch folder.
 - **Set up a device** (0.9.0; `src/devsetup/`). Each platform's tab of the dev panel (0.11.0; the Device tab before it) shows its platform's steps when the Mac cannot yet run that platform's devices (no Xcode or no iPhone simulator; no SDK or no emulator), or when the device picker's **Set up iOS…** or **Set up Android…** is chosen; it lists the steps to set up iOS and Android, ticks each when it sees it done, and gives a prompt for the person's own agent. It **only reads**:
   - *What it runs*, each by `execFile` with an absolute program, fixed words, no shell, a timeout and an output cap, through the same runner as Open in Dev Panel: `/usr/bin/xcode-select -p`, `/usr/bin/xcodebuild -license check`, `/usr/bin/xcodebuild -checkFirstLaunchStatus`, and `/usr/bin/xcrun simctl list runtimes --json` and `list devices --json`. None changes anything. It runs them once when the screen is opened, then every five seconds while it is in sight (on a platform's tab, the panel in its room), and not while it is not; it stops when the panel closes. Its words from the bar are taken only while it is in sight.

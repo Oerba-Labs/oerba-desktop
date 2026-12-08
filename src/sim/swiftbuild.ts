@@ -2,10 +2,12 @@
 
    THE COPY. Into a folder of the app's own for each workspace (`<the app's data>/swift/<owner>--<name>/src`), never one of the
    person's: each file of the list whose bytes the folder has not, fetched at the workspace's door, its SHA-256 and size checked, and
-   written beside its place under a new name of its own (`O_EXCL`, so nothing there is followed) and renamed into place; each file
-   the folder was given before and the list no longer has, removed. A folder, or a link, found where the list wants a file's folder
-   (the build runs as the person, and could have put one there) is taken away first, within the copy's own folder alone. What was
-   written is recorded beside it, `files.json`, with each file's size and time, so a file changed on the Mac is written again.
+   written beside its place under a new name of its own (`O_EXCL`, so nothing there is followed) and renamed into place. First,
+   everything in the folder the list does not name is taken away, as the disk shows it, not as a record remembers: a file or link
+   the list has not, a folder none of its files is in, and a link or file where the list wants a folder (the build runs as the
+   person, and could have put any there), a link removed itself and never followed. What was written is recorded beside it,
+   `files.json`, with each file's size and time, so that only what changed is fetched again; a record lost costs a fetch, never a
+   removed file left to be built. Every path, with the copy's own folder, must fit a Mac's PATH_MAX, or nothing is copied.
 
    THE BUILD. `xcodebuild` by `xcrun`, a fixed program with fixed words: the project's `-project` or `-workspace` (a path inside the
    copy), its scheme (`lab ios --scheme`'s, else the one the project has, asked of `xcodebuild -list`), the panel's simulator by its
@@ -15,11 +17,12 @@
    in the copy's DerivedData alone, is installed in that simulator and launched (`simctl install`, `simctl launch
    --terminate-running-process`), its bundle id read from its own Info.plist and held to a bundle id's shape. */
 
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, rename, rm, unlink, writeFile, chmod } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, unlink, writeFile, chmod } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { errorLines, kept, plan, relPath, schemeName, sha256, type SwiftFile, type SwiftList } from "../present/swift";
+import { errorLines, folders, kept, plan, relPath, schemeName, sha256, type SwiftFile, type SwiftList } from "../present/swift";
 import { isUdid } from "./decide";
 import type { Runner } from "./run";
 
@@ -33,15 +36,50 @@ const QUICK = 30_000;
 
 export interface BuildRan { code: number | null; out: string; stdout: string }
 /** Runs xcodebuild: its output and errors together (`out`), and its output alone (`stdout`, where `-list -json` writes its JSON and
-    nothing else does), bounded (32 MB; `-quiet` prints warnings and errors alone). `signal` stops it (SIGTERM) when Forget is pressed
-    or the panel closes while it runs. */
+    nothing else does), bounded (32 MB; `-quiet` prints warnings and errors alone). `signal` stops it, as its time running out or
+    its output passing the bound does: code null. */
 export type BuildRunner = (file: string, args: readonly string[], timeoutMs: number, signal?: AbortSignal) => Promise<BuildRan>;
+const MAX_OUT = 32_000_000;
+const KILL_AFTER_MS = 5000;
+const PIPES_MS = 1000;
+/** xcodebuild in a process group of its own, so that a stop reaches every process the build started that stayed in it (the
+    compilers, the build service, a build phase's script and what it ran): SIGTERM, then SIGKILL five seconds on. A process that put
+    itself in a new session on purpose leaves the group, and runs on as anything the build started may (the yes is the guard). It is
+    settled when xcodebuild itself has gone, its output read for a second more, not when every pipe has closed: a process that
+    outlived it holding one open would otherwise hold the press, and Forget, which waits for it, for ever. */
 export const realBuildRunner: BuildRunner = (file, args, timeoutMs, signal) => new Promise((resolve) => {
-  execFile(file, [...args], { timeout: timeoutMs, maxBuffer: 32_000_000, windowsHide: true, ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
-    const code = err === null ? 0 : typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : null;
-    const o = typeof stdout === "string" ? stdout : "";
-    resolve({ code, out: `${o}\n${typeof stderr === "string" ? stderr : ""}`, stdout: o });
-  });
+  const child = spawn(file, [...args], { detached: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  const out: Buffer[] = [];
+  const err: Buffer[] = [];
+  let bytes = 0;
+  let stopped = false;
+  let settled = false;
+  const group = (sig: NodeJS.Signals): void => { try { if (child.pid !== undefined) process.kill(-child.pid, sig); } catch { /* gone */ } };
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    group("SIGTERM");
+    setTimeout(() => group("SIGKILL"), KILL_AFTER_MS).unref();
+  };
+  const take = (into: Buffer[]) => (b: Buffer): void => { bytes += b.length; if (bytes > MAX_OUT) stop(); else into.push(b); };
+  child.stdout.on("data", take(out));
+  child.stderr.on("data", take(err));
+  const timer = setTimeout(stop, timeoutMs);
+  const onAbort = (): void => stop();
+  if (signal?.aborted) stop(); else signal?.addEventListener("abort", onAbort, { once: true });
+  const finish = (code: number | null): void => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+    child.stdout.destroy();
+    child.stderr.destroy();
+    const o = Buffer.concat(out).toString("utf8");
+    resolve({ code: stopped ? null : code, out: `${o}\n${Buffer.concat(err).toString("utf8")}`, stdout: o });
+  };
+  child.on("error", () => finish(null));
+  child.on("exit", (code) => { setTimeout(() => finish(code), PIPES_MS).unref(); });
+  child.on("close", (code) => finish(code));
 });
 
 /** How xcodebuild is run. The self-test puts a stand-in here; the app never does. */
@@ -79,17 +117,30 @@ async function folderAt(dir: string): Promise<void> {
   }
 }
 
-/** Whether every folder from `root` down to `rel`'s parent is a real folder, no link among them: a file is removed only through
-    such, so that a link the build planted in the copy never takes a removal outside it. */
-async function realFoldersTo(root: string, rel: string): Promise<boolean> {
-  let at = root;
-  for (const p of rel.split("/").slice(0, -1)) {
-    at = path.join(at, p);
-    const st = await lstat(at).catch(() => null);
-    if (!st?.isDirectory() || st.isSymbolicLink()) return false;
-  }
-  return true;
+/** Takes from `src` everything the list does not name, as the disk shows it: a file, link or anything else at a path the list has
+    not, and a folder none of its files is in, whole. A folder is gone down into only when the disk says it is one, not a link, and a
+    link is removed itself, never followed. How many were taken. */
+async function prune(src: string, list: SwiftList): Promise<number> {
+  const files = new Set(list.files.map((f) => f.path));
+  const keep = folders(list);
+  let removed = 0;
+  const walk = async (at: string, rel: string): Promise<void> => {
+    for (const e of await readdir(at, { withFileTypes: true }).catch(() => [])) {
+      const r = rel === "" ? e.name : `${rel}/${e.name}`;
+      const there = path.join(at, e.name);
+      if (e.isDirectory() && keep.has(r)) { await walk(there, r); continue; }
+      if (e.isFile() && files.has(r)) continue;
+      await rm(there, { recursive: true, force: true }).catch(() => undefined);
+      removed++;
+    }
+  };
+  await walk(src, "");
+  return removed;
 }
+
+/** A Mac's PATH_MAX, counting the end; and the bytes a file's name grows by while it is first written (`.oerba-` and 12 hex). */
+const PATH_MAX = 1024;
+const PART_SUFFIX = 19;
 
 /** The folders from `root` down to `rel`'s parent, each a real folder. */
 async function foldersTo(root: string, rel: string): Promise<void> {
@@ -108,56 +159,67 @@ export async function copyFiles(dir: string, list: SwiftList, fetch: (f: SwiftFi
   await folderAt(dir);
   const src = path.join(dir, "src");
   await folderAt(src);
+  // Each path, under this Mac's folder and while it is first written, within PATH_MAX: else nothing is copied, and the person is
+  // told which, rather than half a copy written.
+  for (const f of list.files) {
+    if (Buffer.byteLength(path.join(src, ...f.path.split("/")), "utf8") + PART_SUFFIX >= PATH_MAX) return { ok: false, why: `${f.path} is too long a path for this Mac, under the folder it is copied into`, again: false };
+  }
   const recordFile = path.join(dir, "files.json");
   const record = await readRecord(recordFile);
+  // First, the folder made to hold nothing the list does not name, so that a file becoming a folder ("a" to "a/b") has its place.
+  const removed = await prune(src, list);
   // A file the record has is taken as kept only while the disk still shows what was written: a regular file of that size and time.
   const had = new Map<string, string>();
-  for (const [p, r] of record) {
-    const st = await lstat(path.join(src, ...p.split("/"))).catch(() => null);
-    if (st?.isFile() && st.size === r.size && st.mtimeMs === r.mtimeMs) had.set(p, r.kept);
+  const next: Record_ = new Map();
+  for (const f of list.files) {
+    const r = record.get(f.path);
+    if (!r) continue;
+    const st = await lstat(path.join(src, ...f.path.split("/"))).catch(() => null);
+    if (st?.isFile() && st.size === r.size && st.mtimeMs === r.mtimeMs) { had.set(f.path, r.kept); next.set(f.path, r); }
   }
-  const todo = plan(had, list, [...record.keys()]);
-  // Removed first, so that a file becoming a folder ("a" to "a/b") has its place: every file this app wrote that the list no longer
-  // has, as written or changed since, through real folders alone.
-  let removed = 0;
-  for (const p of todo.remove) {
-    const at = path.join(src, ...p.split("/"));
-    const st = await lstat(at).catch(() => null);
-    if (st && !st.isDirectory() && (await realFoldersTo(src, p))) { await unlink(at).catch(() => undefined); removed++; }
-    record.delete(p);
-  }
+  const todo = plan(had, list);
   let fetched = 0;
   let bad: string | null = null;
   let stopped = false;
+  let failed = false;
   const queue = [...todo.fetch];
+  // Each worker settles, whatever it meets: the first that cannot write stops the others at their next file, and the record is
+  // written once all have stopped, so that no worker goes on writing after the copy has said it ended.
   const worker = async (): Promise<void> => {
-    for (let f = queue.shift(); f !== undefined && bad === null && !stopped; f = queue.shift()) {
-      if (!go()) { stopped = true; return; }
-      const bytes = await fetch(f);
-      if (bytes === null || bytes.length !== f.size || sha256(bytes) !== f.sha256) { bad = f.path; return; }
-      await foldersTo(src, f.path);
-      const at = path.join(src, ...f.path.split("/"));
-      const part = `${at}.oerba-${randomBytes(6).toString("hex")}`;
-      await writeFile(part, bytes, { flag: "wx", mode: 0o644 });
-      if (f.exec) await chmod(part, 0o755);
-      const there = await lstat(at).catch(() => null);
-      if (there?.isDirectory()) await rm(at, { recursive: true, force: true });
-      await rename(part, at);
-      const st = await lstat(at);
-      record.set(f.path, { kept: kept(f), size: st.size, mtimeMs: st.mtimeMs });
-      fetched++;
-      progress(fetched, todo.fetch.length);
+    try {
+      for (let f = queue.shift(); f !== undefined && bad === null && !stopped && !failed; f = queue.shift()) {
+        if (!go()) { stopped = true; return; }
+        const bytes = await fetch(f);
+        if (bytes === null || bytes.length !== f.size || sha256(bytes) !== f.sha256) { bad = f.path; return; }
+        await foldersTo(src, f.path);
+        const at = path.join(src, ...f.path.split("/"));
+        const part = `${at}.oerba-${randomBytes(6).toString("hex")}`;
+        try {
+          await writeFile(part, bytes, { flag: "wx", mode: 0o644 });
+          if (f.exec) await chmod(part, 0o755);
+          const there = await lstat(at).catch(() => null);
+          if (there?.isDirectory()) await rm(at, { recursive: true, force: true });
+          await rename(part, at);
+        } catch (e) {
+          await unlink(part).catch(() => undefined);
+          throw e;
+        }
+        const st = await lstat(at);
+        next.set(f.path, { kept: kept(f), size: st.size, mtimeMs: st.mtimeMs });
+        fetched++;
+        progress(fetched, todo.fetch.length);
+      }
+    } catch {
+      failed = true;
     }
   };
-  try {
-    await Promise.all(Array.from({ length: 6 }, worker));
-  } finally {
-    const part = `${recordFile}.oerba-${randomBytes(6).toString("hex")}`;
-    await writeFile(part, JSON.stringify(Object.fromEntries(record)), { flag: "wx", mode: 0o600 });
-    await rename(part, recordFile);
-  }
+  await Promise.all(Array.from({ length: 6 }, worker));
+  const part = `${recordFile}.oerba-${randomBytes(6).toString("hex")}`;
+  await writeFile(part, JSON.stringify(Object.fromEntries(next)), { flag: "wx", mode: 0o600 });
+  await rename(part, recordFile);
   if (stopped) return { ok: false, why: "the copy was stopped", again: false, stopped: true };
   if (bad !== null) return { ok: false, why: `${bad} changed while it was copied`, again: true };
+  if (failed) return { ok: false, why: "its files could not be written on this Mac", again: false };
   return { ok: true, fetched, removed };
 }
 
@@ -213,7 +275,10 @@ export async function buildAndRun(run: Runner, build: BuildRunner, opts: { dir: 
   const dd = path.join(opts.dir, "dd");
   const project = path.join(src, ...opts.project.split("/"));
   const kind = opts.project.endsWith(".xcworkspace") ? "-workspace" : "-project";
-  const hide = [dd, opts.dir, opts.home];
+  // The Mac's own folders named only `~` in what is sent back: the build's, this app's, the temporary one (its own name, and the one
+  // it is a link to), and the person's home.
+  const tmp = tmpdir();
+  const hide = [dd, opts.dir, tmp, await realpath(tmp).catch(() => tmp), opts.home];
   // Before -list too, which fetches the project's packages from wherever it names.
   if (!go.start()) return { ok: false, why: "the build was stopped", lines: [], stopped: "before-build" };
   const chosen = await chooseScheme(build, kind, project, opts.scheme, src, hide, go.keep);
@@ -242,6 +307,7 @@ export async function buildAndRun(run: Runner, build: BuildRunner, opts: { dir: 
   if (id.code !== 0 || !/^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$/.test(bundleId)) return { ok: false, why: "the app's bundle id could not be read", lines: [] };
   if (!go.install()) return { ok: false, why: "the build was stopped before it was installed", lines: [], stopped: "before-install" };
   if ((await run(XCRUN, ["simctl", "install", opts.udid, app], INSTALL_MS)).code !== 0) return { ok: false, why: "the simulator would not install the app", lines: [] };
+  if (!go.install()) return { ok: false, why: "the build was stopped before it was launched", lines: [], stopped: "before-install" };
   if ((await run(XCRUN, ["simctl", "launch", "--terminate-running-process", opts.udid, bundleId], QUICK)).code !== 0) return { ok: false, why: "the simulator would not launch the app", lines: [] };
   return { ok: true, app, bundleId };
 }

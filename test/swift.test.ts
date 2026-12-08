@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, symlinkSync, statSync, lstatSync, mkdirSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, symlinkSync, statSync, lstatSync, mkdirSync, existsSync, readdirSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { errorLines, parseList, parseSummary, plan, projectPath, relPath, resultBody, schemeName, sha256, swiftUrl, MAX_FILE_BYTES, type SwiftFile, type SwiftList } from "../src/present/swift";
+import { errorLines, folders, parseList, parseSummary, plan, projectPath, relPath, resultBody, schemeName, sha256, swiftUrl, MAX_FILE_BYTES, type SwiftFile, type SwiftList } from "../src/present/swift";
 import { appLabel, SWIFT_PORT } from "../src/sim/decide";
-import { buildAndRun, copyFiles, quitSwiftApps, swiftFolder, type BuildRunner } from "../src/sim/swiftbuild";
+import { buildAndRun, copyFiles, quitSwiftApps, realBuildRunner, swiftFolder, type BuildRunner } from "../src/sim/swiftbuild";
 import { RelayManager } from "../src/relay/manager";
 import { buildMenu } from "../src/present/menu";
 import type { Runner } from "../src/sim/run";
@@ -65,12 +65,12 @@ test("the door's addresses are the forwards' rule's, and a file's path is encode
   assert.equal(swiftUrl("alice", "a.b", "swift"), null);
 });
 
-test("a copy fetches only what changed, and removes only what it wrote", () => {
-  const list: SwiftList = { digest: D, files: [file("a", "1"), file("b", "2", true)] };
-  const had = new Map([["a", H("1")], ["b", H("2")], ["gone", H("x")]]);
+test("a copy fetches only what changed, and keeps the folders its files are in", () => {
+  const list: SwiftList = { digest: D, files: [file("a", "1"), file("b", "2", true), file("x/y/z", "3"), file("x/w", "4")] };
+  const had = new Map([["a", H("1")], ["b", H("2")], ["x/y/z", H("3")], ["x/w", H("4")], ["gone", H("x")]]);
   const p = plan(had, list);
   assert.deepEqual(p.fetch.map((f) => f.path), ["b"], "an execute bit not had is fetched again");
-  assert.deepEqual(p.remove, ["gone"]);
+  assert.deepEqual([...folders(list)].sort(), ["x", "x/y"]);
 });
 
 test("error lines name the project's own paths and nothing of the Mac's", () => {
@@ -117,7 +117,7 @@ test("the copy writes the list into the app's own folder, checks every file, kee
     bodies["Demo/New.swift"] = "new";
     fetched = [];
     r = await copyFiles(dir, list(), fetch);
-    assert.deepEqual(r, { ok: true, fetched: 2, removed: 1 });
+    assert.deepEqual(r, { ok: true, fetched: 2, removed: 2 }, "the link and run.sh");
     assert.deepEqual(fetched.sort(), ["Demo/App.swift", "Demo/New.swift"]);
     assert.equal(readFileSync(outside, "utf8"), "keep", "the link's target is untouched");
     assert.ok(!lstatSync(path.join(dir, "src", "Demo", "App.swift")).isSymbolicLink());
@@ -202,9 +202,12 @@ test("the menu offers Build in Dev Panel for a workspace serving its Swift proje
 
 test("the review's answers in the reader: byte limits, parts, lone halves, left-out names, the long s, and a folder check that stays linear", () => {
   // A path's bytes, not its characters; each part's; its parts.
-  const fill = (n: number): string => `${Array.from({ length: 5 }, () => "é".repeat(100)).join("/")}/${"a".repeat(n)}`;   // 1,005 bytes and n
-  assert.equal(relPath(fill(19)), true);                      // 1,024 bytes, in 1,024 - 500 characters
-  assert.equal(relPath(fill(20)), false);
+  const fill = (n: number): string => `${Array.from({ length: 3 }, () => "é".repeat(100)).join("/")}/${"a".repeat(n)}`;   // 603 bytes and n
+  assert.equal(relPath(fill(165)), true);                     // 768 bytes, in 768 - 300 characters
+  assert.equal(relPath(fill(166)), false);
+  // No C1 control and neither of the line separators, which a reader takes for a new line; a no-break space is a name's own.
+  for (const bad of ["a\u0085.swift", "a\u009b.swift", "a\u2028.swift", "a\u2029.swift"]) assert.equal(relPath(bad), false, JSON.stringify(bad));
+  assert.equal(relPath("a\u00a0b.swift"), true);
   assert.equal(relPath(`${"a".repeat(200)}/b`), true);
   assert.equal(relPath(`${"a".repeat(201)}/b`), false);
   assert.equal(relPath(Array.from({ length: 64 }, () => "a").join("/")), true);
@@ -220,8 +223,8 @@ test("the review's answers in the reader: byte limits, parts, lone halves, left-
   // The long s and s are one name on a Mac's disk; so are a file and a folder of those names.
   assert.equal(parseList({ v: 1, digest: D, files: [file("s.swift", "1"), file("ſ.swift", "2")] }), null);
   assert.equal(parseList({ v: 1, digest: D, files: [file("s", "1"), file("ſ/x", "2")] }), null);
-  // A list built to make a square-of-the-length check slow: 4,000 paths of 63 folders and a file, each its own.
-  const deep = Array.from({ length: 4000 }, (_, i) => file(`${String(i).padStart(4, "0")}/${Array.from({ length: 62 }, () => "abcdefghijklmn").join("/")}/f`, "x"));
+  // A list built to make a square-of-the-length check slow: 4,000 paths of 63 folders and a file, each its own (750 bytes).
+  const deep = Array.from({ length: 4000 }, (_, i) => file(`${String(i).padStart(4, "0")}/${Array.from({ length: 62 }, () => "abcdefghijk").join("/")}/f`, "x"));
   const t0 = Date.now();
   assert.notEqual(parseList({ v: 1, digest: D, files: deep }), null);
   assert.ok(Date.now() - t0 < 3000, `${Date.now() - t0} ms`);
@@ -296,6 +299,89 @@ test("the review's answers in the build: stopped before Xcode runs, and again be
     const during = await buildAndRun(run, slow, { dir, project: "Demo.xcodeproj", scheme: null, udid: UDID, home: "/", go: { start: yes, keep: () => !stopNow, install: yes } });
     assert.ok(!during.ok && during.stopped === "during-build", JSON.stringify(during));
     assert.equal(calls.length, 0);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("the second review's answers in the copy: what the disk holds and the list does not name goes, a record lost or not", async () => {
+  const base = mkdtempSync(path.join(tmpdir(), "oerba-swift-prune-"));
+  try {
+    const dir = swiftFolder(base, "alice", "demo");
+    const bodies: Record<string, string> = { "Demo/A.swift": "a", "Demo/Sub/B.swift": "b" };
+    const list = (): SwiftList => ({ digest: D, files: Object.keys(bodies).sort().map((p) => file(p, bodies[p]!)) });
+    const fetch = async (f: SwiftFile): Promise<Buffer | null> => Buffer.from(bodies[f.path] ?? "");
+    assert.equal((await copyFiles(dir, list(), fetch)).ok, true);
+    // A file the workspace dropped, its record lost (a quit mid-copy); a part left by a write cut short; a folder holding nothing
+    // listed; a link to a folder outside, where the list has no folder.
+    writeFileSync(path.join(dir, "src", "Demo", "Stale.swift"), "stale");
+    writeFileSync(path.join(dir, "src", "Demo", "A.swift.oerba-0123456789ab"), "half");
+    mkdirSync(path.join(dir, "src", "Old", "Deeper"), { recursive: true });
+    writeFileSync(path.join(dir, "src", "Old", "Deeper", "C.swift"), "c");
+    const outside = path.join(base, "outside");
+    mkdirSync(outside);
+    writeFileSync(path.join(outside, "keep.swift"), "the person's own");
+    symlinkSync(outside, path.join(dir, "src", "Linked"));
+    rmSync(path.join(dir, "files.json"));
+    const r = await copyFiles(dir, list(), fetch);
+    assert.deepEqual(r, { ok: true, fetched: 2, removed: 4 }, "the record lost: everything fetched again, and every stray removed");
+    assert.deepEqual(readdirSync(path.join(dir, "src")).sort(), ["Demo"]);
+    assert.deepEqual(readdirSync(path.join(dir, "src", "Demo")).sort(), ["A.swift", "Sub"]);
+    assert.equal(readFileSync(path.join(outside, "keep.swift"), "utf8"), "the person's own", "the link removed, its target untouched");
+    // A path that, under this Mac's folder, would pass PATH_MAX: nothing is copied, and the copy says which.
+    const long = `${Array.from({ length: 3 }, () => "p".repeat(200)).join("/")}/${"q".repeat(150)}`;
+    assert.equal(relPath(long), true);
+    const before = readdirSync(path.join(dir, "src", "Demo")).length;
+    const deepDir = swiftFolder(path.join(base, "x".repeat(200)), "alice", "demo");
+    const tooLong = await copyFiles(deepDir, { digest: D, files: [file(long, "x")] }, async () => Buffer.from("x"));
+    assert.ok(!tooLong.ok && /too long a path for this Mac/.test(tooLong.why), JSON.stringify(tooLong));
+    assert.equal(readdirSync(path.join(dir, "src", "Demo")).length, before);
+    // A file that cannot be written: the copy says so, and only once every writer has stopped; nothing more is fetched after.
+    for (let i = 0; i < 30; i++) bodies[`Locked/F${String(i).padStart(2, "0")}.swift`] = `f${i}`;
+    mkdirSync(path.join(dir, "src", "Locked"));
+    chmodSync(path.join(dir, "src", "Locked"), 0o555);
+    let calls = 0;
+    const failed = await copyFiles(dir, list(), async (f) => { calls++; await new Promise((res) => setTimeout(res, 5)); return fetch(f); });
+    const atReturn = calls;
+    await new Promise((res) => setTimeout(res, 100));
+    chmodSync(path.join(dir, "src", "Locked"), 0o755);
+    assert.deepEqual(failed, { ok: false, why: "its files could not be written on this Mac", again: false });
+    assert.equal(calls, atReturn, "no writer went on after the copy returned");
+    assert.ok(calls < 30, `${calls} fetched before the copy stopped`);
+    assert.ok(!readdirSync(path.join(dir, "src", "Locked")).some((n) => n.includes(".oerba-")), "no part left behind");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("the second review's answers in the build: a stop reaches the build's whole group, and a process it left holding the pipe holds nothing", async () => {
+  const base = mkdtempSync(path.join(tmpdir(), "oerba-swift-run-"));
+  const alive = (pgid: number): boolean => { try { process.kill(-pgid, 0); return true; } catch { return false; } };
+  const pgidIn = (f: string): number => Number(readFileSync(f, "utf8").trim());
+  try {
+    // Stopped: the shell and the sleep it started in the background both go, and the runner settles within seconds.
+    const f1 = path.join(base, "pid1");
+    const ac = new AbortController();
+    const t0 = Date.now();
+    const stopped = realBuildRunner("/bin/sh", ["-c", `echo $$ > '${f1}'; sleep 60 & sleep 60`], 60_000, ac.signal);
+    while (!existsSync(f1) || readFileSync(f1, "utf8").trim() === "") await new Promise((res) => setTimeout(res, 20));
+    ac.abort();
+    const r1 = await stopped;
+    assert.equal(r1.code, null);
+    assert.ok(Date.now() - t0 < 8000, `${Date.now() - t0} ms`);
+    await new Promise((res) => setTimeout(res, 300));
+    assert.equal(alive(pgidIn(f1)), false, "nothing of the group is left");
+    // Its time up: the same.
+    const r2 = await realBuildRunner("/bin/sh", ["-c", "sleep 60"], 300);
+    assert.equal(r2.code, null);
+    // Ended, leaving a process that holds its output open: settled a second after, with what it printed.
+    const f3 = path.join(base, "pid3");
+    const t3 = Date.now();
+    const r3 = await realBuildRunner("/bin/sh", ["-c", `echo $$ > '${f3}'; sleep 30 & echo done`], 60_000);
+    assert.equal(r3.code, 0);
+    assert.match(r3.stdout, /done/);
+    assert.ok(Date.now() - t3 < 5000, `${Date.now() - t3} ms`);
+    try { process.kill(-pgidIn(f3), "SIGKILL"); } catch { /* gone */ }
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

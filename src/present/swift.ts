@@ -4,7 +4,7 @@
    the person, copies them into a folder of its own and builds them with Xcode for the dev panel's iPhone (src/sim/swiftbuild.ts).
    So the app dials the workspace, as its forwards do, and the workspace never reaches the Mac.
 
-   Pure: the shapes of what is read, held exactly, the addresses, which files to fetch and which to remove, and the words sent back.
+   Pure: the shapes of what is read, held exactly, the addresses, which files to fetch and which folders to keep, and the words sent back.
    Nothing here fetches, writes or runs anything, so a test can read every decision. */
 
 import { createHash } from "node:crypto";
@@ -12,13 +12,15 @@ import { upstreamName } from "../relay/rules";
 import { SWIFT_PORT } from "../sim/decide";
 
 /** The contract's limits: files, each file's bytes, all of them, and the list's files part, whose body carries a few bytes more
-    around it; a path's UTF-8 bytes (a Mac's PATH_MAX), each part's (APFS takes 255, and a file is written beside its place under a
-    name 19 bytes longer), and its parts, so that no check of a path's folders grows with the square of its length. */
+    around it; a path's UTF-8 bytes (768: a Mac holds a whole path to 1,024, PATH_MAX, and the copy's own folder and the name a
+    file is first written under take the rest, which src/sim/swiftbuild.ts checks for each path), each part's (APFS takes 255, and
+    a file is written beside its place under a name 19 bytes longer), and its parts, so that no check of a path's folders grows
+    with the square of its length. */
 export const MAX_FILES = 20_000;
 export const MAX_FILE_BYTES = 50_000_000;
 export const MAX_TOTAL_BYTES = 500_000_000;
 export const MAX_LIST_BYTES = 4_000_000 + 256;
-export const MAX_PATH_BYTES = 1024;
+export const MAX_PATH_BYTES = 768;
 export const MAX_PART_BYTES = 200;
 export const MAX_PARTS = 64;
 /** The names `lab ios` leaves out, file or folder, at any depth; and `.git` in any case, which a Mac's disk does not tell apart. A
@@ -27,6 +29,10 @@ const LEFT_OUT = new Set(["DerivedData", "build", ".build", ".swiftpm", "xcuserd
 const leftOut = (part: string): boolean => LEFT_OUT.has(part) || part.normalize("NFC").toLowerCase() === ".git";
 /** Half of a UTF-16 pair on its own, which no file name can hold: written, it would become U+FFFD, and two such paths one file. */
 const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+/** The characters no path holds and no line sent back keeps: C0 and C1 controls, and the two that a terminal or a reader takes for
+    a new line (U+2028, U+2029), so that one line can never pass for two. */
+const CONTROLS = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/;
+const CONTROLS_ALL = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
 
 /** What `GET /swift` says: the project (its .xcodeproj or .xcworkspace, relative to the folder served), its scheme if `lab ios` was
     given one, and the files' count, bytes and digest. */
@@ -41,11 +47,11 @@ const exactKeys = (o: Record<string, unknown>, keys: readonly string[]): boolean
   return k.length === keys.length && k.every((x, i) => x === keys[i]);
 };
 
-/** A path the folder may hold: relative, `/` between its parts, none empty, `.` or `..`, no control character and no half of a
-    UTF-16 pair, at most 1,024 UTF-8 bytes, at most 64 parts of at most 200 bytes each. Anything else is refused, never cleaned into
-    something else. */
+/** A path the folder may hold: relative, `/` between its parts, none empty, `.` or `..`, no control character (CONTROLS) and no
+    half of a UTF-16 pair, at most 768 UTF-8 bytes, at most 64 parts of at most 200 bytes each. Anything else is refused, never
+    cleaned into something else. */
 export function relPath(v: unknown): v is string {
-  if (typeof v !== "string" || v.length === 0 || v.length > MAX_PATH_BYTES || /[\x00-\x1f\x7f]/.test(v) || LONE.test(v)) return false;
+  if (typeof v !== "string" || v.length === 0 || v.length > MAX_PATH_BYTES || CONTROLS.test(v) || LONE.test(v)) return false;
   if (Buffer.byteLength(v, "utf8") > MAX_PATH_BYTES) return false;
   const parts = v.split("/");
   return parts.length <= MAX_PARTS && parts.every((p) => p !== "" && p !== "." && p !== ".." && Buffer.byteLength(p, "utf8") <= MAX_PART_BYTES);
@@ -125,16 +131,26 @@ export function swiftUrl(owner: string, name: string, route: "swift" | "swift/li
   return relPath(route.file) ? `https://${host}/swift/file?path=${encodeURIComponent(route.file)}` : null;
 }
 
-/** What a copy must do to make the folder the list: the files whose bytes or execute bit it has not, as they stand (`had`, by the
-    record of what it wrote, `<sha256>` or `<sha256>+x`), and every file it ever wrote (`written`) that the list no longer has,
-    whether or not it is as written, so that nothing the workspace removed is built. */
+/** What a copy must fetch to make the folder the list: the files whose bytes or execute bit it has not, as they stand (`had`, by
+    the record of what it wrote, `<sha256>` or `<sha256>+x`). What the list no longer has is found on the disk, not in the record
+    (src/sim/swiftbuild.ts), so that a record lost or cut short never leaves a removed file to be built. */
 export const kept = (f: SwiftFile): string => `${f.sha256}${f.exec ? "+x" : ""}`;
-export function plan(had: ReadonlyMap<string, string>, list: SwiftList, written: Iterable<string> = had.keys()): { fetch: SwiftFile[]; remove: string[] } {
-  const want = new Set(list.files.map((f) => f.path));
-  return {
-    fetch: list.files.filter((f) => had.get(f.path) !== kept(f)),
-    remove: [...written].filter((p) => !want.has(p)).sort(),
-  };
+export function plan(had: ReadonlyMap<string, string>, list: SwiftList): { fetch: SwiftFile[] } {
+  return { fetch: list.files.filter((f) => had.get(f.path) !== kept(f)) };
+}
+
+/** The folders the list's files are in, every level: what the copy keeps of the folders it finds. Each file's folders are climbed
+    only until one already known, so the work grows with the folders, not with their square. */
+export function folders(list: SwiftList): Set<string> {
+  const out = new Set<string>();
+  for (const f of list.files) {
+    for (let k = f.path, i = k.lastIndexOf("/"); i > 0; i = k.lastIndexOf("/")) {
+      k = k.slice(0, i);
+      if (out.has(k)) break;
+      out.add(k);
+    }
+  }
+  return out;
 }
 
 export const sha256 = (b: Uint8Array): string => createHash("sha256").update(b).digest("hex");
@@ -149,7 +165,7 @@ export function errorLines(output: string, src: string, hide: readonly string[])
     if (!/(^|\s|:)(fatal )?error: /.test(raw)) continue;
     let line = src ? raw.split(`${src}/`).join("").split(src).join(".") : raw;
     for (const h of [...hide].filter((x) => x.length > 1).sort((a, b) => b.length - a.length)) line = line.split(h).join("~");
-    line = line.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 300);
+    line = line.replace(CONTROLS_ALL, " ").trim().slice(0, 300);
     if (line && !out.includes(line)) out.push(line);
     if (out.length >= 40) break;
   }
@@ -159,7 +175,7 @@ export function errorLines(output: string, src: string, hide: readonly string[])
 /** The body of `POST /swift/result`: version 1, the digest built, whether it built, and its lines, cut to the contract's limits and
     held under 64 KB. */
 export function resultBody(digest: string, ok: boolean, lines: readonly string[]): string {
-  const clean = lines.map((l) => l.replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 300)).slice(0, 40);
+  const clean = lines.map((l) => l.replace(CONTROLS_ALL, " ").slice(0, 300)).slice(0, 40);
   let body = JSON.stringify({ v: 1, digest, ok, lines: clean });
   while (body.length > 60_000 && clean.length > 0) { clean.pop(); body = JSON.stringify({ v: 1, digest, ok, lines: clean }); }
   return body;

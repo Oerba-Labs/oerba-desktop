@@ -1215,6 +1215,10 @@ export async function runSelftest(h: Hooks): Promise<void> {
         release();
         await turned;
         check("a rebuild under way when the panel is turned to another tab builds on, but is neither installed nor shown there", installs() === i0 && panel?.tab === "browser" && stoppedBuilds === 0, `${installs() - i0} ${panel?.tab} ${stoppedBuilds}`);
+        // The watch waits while the panel is on another tab, reading and building nothing; it does not end.
+        await presence.swiftTick();
+        await presence.swiftTick();
+        check("  and the watch waits while the panel is on the Browser tab, building nothing", installs() === i0, String(installs() - i0));
         panel?.setTab("ios", true);
         await presence.swiftTick();
         check("  and is built once the panel is back on the iOS tab", installs() === i0 + 1, String(installs() - i0));
