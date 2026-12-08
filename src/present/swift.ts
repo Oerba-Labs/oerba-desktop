@@ -61,6 +61,10 @@ export function parseSummary(body: Record<string, unknown> | null): SwiftSummary
     of the list's paths with one key would be one file here, so such a list is refused. */
 const diskKey = (p: string): string => p.normalize("NFC").toLowerCase();
 
+/** Paths in the order `lab ios` sorts them, Python's: by code point, which is UTF-8's byte order (JavaScript's `<` compares UTF-16
+    units, which put a character beyond U+FFFF before one from U+E000). */
+const before = (a: string, b: string): boolean => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")) < 0;
+
 /** The list, held to the contract exactly: version 1, a digest, and its files sorted by path, each once (by the disk's own rule
     too), within every limit, and no file inside another's path. Null for anything else. */
 export function parseList(body: Record<string, unknown> | null): SwiftList | null {
@@ -75,7 +79,7 @@ export function parseList(body: Record<string, unknown> | null): SwiftList | nul
     const { path, size, sha256, exec } = f as Record<string, unknown>;
     if (!relPath(path) || !isCount(size, MAX_FILE_BYTES) || typeof sha256 !== "string" || !HEX64.test(sha256) || typeof exec !== "boolean") return null;
     const prev = out.at(-1);
-    if (prev && !(prev.path < path)) return null;
+    if (prev && !before(prev.path, path)) return null;
     const key = diskKey(path);
     if (keys.has(key)) return null;
     keys.add(key);

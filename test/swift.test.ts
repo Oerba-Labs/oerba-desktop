@@ -51,6 +51,10 @@ test("the summary and the list are read to version 1's shape exactly, and nothin
     [{ ...files[0], mode: 755 }],
   ];
   for (const b of bads) assert.equal(parseList({ v: 1, digest: D, files: b }), null, JSON.stringify(b));
+  // Sorted as Python sorts, by code point: a character beyond U+FFFF after one from U+E000, where JavaScript's < says the reverse.
+  const astral = [file("a\uE000.swift", "1"), file("a\u{1F600}.swift", "2")];
+  assert.notEqual(parseList({ v: 1, digest: D, files: astral }), null);
+  assert.equal(parseList({ v: 1, digest: D, files: [...astral].reverse() }), null);
   assert.equal(parseList({ v: 1, digest: D, files: Array.from({ length: 20_001 }, (_, i) => file(`f${String(i).padStart(6, "0")}`, "x")) }), null);
 });
 

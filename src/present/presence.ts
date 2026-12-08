@@ -898,8 +898,10 @@ export class Presence {
       const deviceName = pick?.name ?? null;
       panel.loading(clean(`Reading ${name}'s Swift project…`, 120), deviceName);
       const summary = parseSummary(await this.swiftIo.summary(owner, name).catch(() => null));
-      const list = summary === null ? null : parseList(await this.swiftIo.list(owner, name).catch(() => null));
-      if (summary === null || list === null) { panel.say(clean(`${name} is not serving a Swift project now: run lab ios in its project's folder, then press again.`, 200)); return; }
+      if (summary === null) { panel.say(clean(`${name} is not serving a Swift project now: run lab ios in its project's folder, then press again.`, 200)); return; }
+      const list = parseList(await this.swiftIo.list(owner, name).catch(() => null));
+      // Read, and refused: most often two files that differ only in case, which a Mac's disk cannot hold both of (lab ios names them).
+      if (list === null) { panel.say(clean(`${name}'s list of files could not be used on this Mac: see what lab ios says in the workspace.`, 200)); return; }
       if (!list.files.some((f) => f.path.startsWith(`${summary.project}/`))) { panel.say(clean(`${summary.project} is not among the files ${name} serves.`, 200)); return; }
       this.watchSwift(owner, name, list.digest);
       const dir = swiftFolder(base, owner, name);
