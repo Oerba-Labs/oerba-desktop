@@ -7,6 +7,7 @@
 import { getJsonObject, type PresentFetch } from "./fetch";
 import { AGENT, UPSTREAM_SUFFIX, upstreamName } from "../relay/rules";
 import { isUdid, METRO_PORTS } from "../sim/decide";
+import { isStarted } from "./now";
 
 /** On-Demand's own address, the name its ports' doors sit under. */
 export const ONDEMAND_API = `https://${UPSTREAM_SUFFIX.slice(1)}`;
@@ -59,15 +60,32 @@ export function parsePorts(body: Record<string, unknown> | null): number[] | nul
   return [...out].sort((a, b) => a - b).slice(0, MAX_PORTS);
 }
 
-export type PortsReader = (owner: string, name: string) => Promise<number[] | null>;
+/** On-Demand's own word that a workspace is going or gone (0.12.1), from the record the ports read asks for anyway: its latest
+    build stops or deletes it, or is in a state that is not started (stopping, stopped, failed, …, as isStarted says). The console
+    hears the same from the machine's report, every two minutes; this is the same answer at the next read, so a panel closes, and
+    the forwards end, within the read's own time of the person pressing Stop. A record that says neither is not taken as either. */
+export function stoppedOnDemand(body: Record<string, unknown> | null): boolean {
+  const build = body?.["latest_build"];
+  const b = typeof build === "object" && build !== null ? (build as { status?: unknown; transition?: unknown }) : null;
+  if (b === null) return false;
+  if (b.transition === "stop" || b.transition === "delete") return true;
+  return typeof b.status === "string" && /^[a-z_]{1,20}$/.test(b.status) && !isStarted(b.status);
+}
 
-/** Reads one workspace's listening ports from On-Demand: its record for the agent's id, then the agent's ports. Null when either
-    does not answer as expected (a stopped workspace, an agent not yet connected, On-Demand not reached). */
+/** A ports read's answer for a workspace On-Demand says is stopping or stopped. */
+export const STOPPED = "stopped";
+export type PortsReader = (owner: string, name: string) => Promise<number[] | null | typeof STOPPED>;
+
+/** Reads one workspace's listening ports from On-Demand: its record for the agent's id, then the agent's ports. STOPPED when the
+    record says the workspace is stopping or stopped; null when either does not answer as expected (an agent not yet connected,
+    On-Demand not reached). */
 export function onDemandPorts(fetchFn: PresentFetch, api: string = ONDEMAND_API): PortsReader {
   return async (owner, name) => {
     const url = workspaceUrl(api, owner, name);
     if (url === null) return null;
-    const id = agentId(await getJsonObject(fetchFn, url));
+    const record = await getJsonObject(fetchFn, url);
+    if (stoppedOnDemand(record)) return STOPPED;
+    const id = agentId(record);
     if (id === null) return null;
     return parsePorts(await getJsonObject(fetchFn, `${api}/api/v2/workspaceagents/${id}/listening-ports`));
   };

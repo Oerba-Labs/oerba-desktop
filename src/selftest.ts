@@ -475,6 +475,20 @@ export async function runSelftest(h: Hooks): Promise<void> {
         await presence.refresh();
         await presence.toggleDevPanel();
         check("  and opens in its room again once the workspace runs", panel.open && panel.room === "alice/demo", String(panel.room));
+        // 0.12.1: On-Demand's own word comes first. The console still says running (its machine reports every two minutes), and
+        // On-Demand, asked for the ports, says the workspace is stopping: the panel closes at that read.
+        const realPorts = presence.ports;
+        try {
+          presence.ports = async (owner, name) => (owner === "alice" && name === "demo" ? "stopped" : null);
+          await presence.refresh();
+          check("On-Demand saying its workspace is stopping closes the panel at that read, before the console has heard", !panel.open, String(panel.room));
+          check("  and the menu lists it no more, as a stopped workspace's", !presence.labels().some((l) => /^\s*alice\/demo\b|^\s*demo\b/.test(l)), presence.labels().join(" | "));
+          // Running again with no Metro: a Metro here would earn the offer that 4h counts, and its cooldown with it.
+          presence.ports = async (owner, name) => (owner === "alice" && name === "demo" ? [3000] : null);
+          await presence.refresh();
+          await presence.toggleDevPanel();
+          check("  and once On-Demand says it runs again, the panel opens in its room as before", panel.open && panel.room === "alice/demo", String(panel.room));
+        } finally { presence.ports = realPorts; presence.listening = new Map(); }
         await presence.toggleDevPanel();
         await go("#/", false);
         await presence.toggleDevPanel();

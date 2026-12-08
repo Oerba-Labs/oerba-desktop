@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { admitOffers, agentId, freshPortMemory, MAX_PORTS, metroOffers, OFFER_COOLDOWN_MS, TOOL_PORTS, ONDEMAND_API, onDemandPorts, parsePorts, workspaceUrl, type Reading } from "../src/present/ports";
+import { admitOffers, agentId, freshPortMemory, MAX_PORTS, metroOffers, OFFER_COOLDOWN_MS, TOOL_PORTS, ONDEMAND_API, onDemandPorts, parsePorts, STOPPED, stoppedOnDemand, workspaceUrl, type Reading } from "../src/present/ports";
 import type { PresentFetch } from "../src/present/fetch";
 import { buildMenu, labelsOf } from "../src/present/menu";
 import type { NowModel } from "../src/present/now";
@@ -51,6 +51,29 @@ test("the reader asks for the workspace, then its agent's ports, and says null w
   asked.length = 0;
   assert.equal(await read("alice", "a.b"), null);
   assert.deepEqual(asked, [], "a name not of the shape asks nothing");
+});
+
+test("On-Demand's record says a workspace is going or gone by its latest build's transition or a status that is not started", () => {
+  const rec = (latest_build: unknown): Record<string, unknown> => ({ latest_build });
+  for (const b of [{ transition: "stop", status: "pending" }, { transition: "stop", status: "running" }, { transition: "delete", status: "deleting" },
+    { transition: "start", status: "stopping" }, { transition: "start", status: "stopped" }, { transition: "start", status: "failed" }, { status: "canceled" }])
+    assert.equal(stoppedOnDemand(rec(b)), true, JSON.stringify(b));
+  for (const b of [{ transition: "start", status: "running" }, { transition: "start", status: "starting" }, { transition: "start", status: "pending" },
+    { status: "Running" }, { status: "x".repeat(21) }, { status: 7 }, {}, null, "stop"])
+    assert.equal(stoppedOnDemand(rec(b)), false, JSON.stringify(b));
+  assert.equal(stoppedOnDemand(null), false);
+  assert.equal(stoppedOnDemand({}), false);
+});
+
+test("the reader says a stopping workspace is stopped, and asks for no ports", async () => {
+  const asked: string[] = [];
+  const fetchFn: PresentFetch = async (url) => {
+    asked.push(url);
+    const body = { latest_build: { transition: "stop", status: "stopping", resources: [{ agents: [{ name: "main", id: AGENT_ID }] }] } };
+    return { status: 200, body: new Response(JSON.stringify(body)).body };
+  };
+  assert.equal(await onDemandPorts(fetchFn, "https://od.test")("alice", "demo"), STOPPED);
+  assert.deepEqual(asked, ["https://od.test/api/v2/users/alice/workspace/demo"]);
 });
 
 test("an offer is earned when Metro starts listening, never on the first read, once, and not for what the panel shows", () => {

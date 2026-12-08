@@ -24,7 +24,7 @@ import type { PanelContext, Tab } from "../sim/panel";
 import type { SetupView } from "../devsetup/controller";
 import { defaultWebPort, webLabel, webPorts } from "../sim/browse";
 import { CHOOSE_PORT, type WebTarget } from "../sim/webview";
-import { admitOffers, freshPortMemory, metroOffers, wsKey, type Offer, type PortsReader, type Reading } from "./ports";
+import { admitOffers, freshPortMemory, metroOffers, STOPPED, wsKey, type Offer, type PortsReader, type Reading } from "./ports";
 
 /** What the presence asks of the dev panel (src/sim/panel.ts). */
 export interface PanelDeps {
@@ -256,7 +256,16 @@ export class Presence {
     this.now = model;
     await this.d.relay.reconcile(model.workspaces);
     await this.closeStopped(before?.workspaces ?? null, model.workspaces);
-    await this.readPorts(model);
+    const stopped = await this.readPorts(model);
+    if (stopped.size > 0) {
+      // On-Demand said a workspace the console still calls running is stopping or stopped (0.12.1): the console hears it at the
+      // machine's next report, up to two minutes on, and this read is the same answer sooner. So it is taken as stopping now: its
+      // forwards end and its panel closes, by the rules above, and the menu says so; each read asks On-Demand again.
+      const told: NowModel = { ...model, workspaces: model.workspaces.map((w) => (stopped.has(wsKey(w.owner, w.name)) ? { ...w, status: "stopping" } : w)) };
+      this.now = told;
+      await this.d.relay.reconcile(told.workspaces);
+      await this.closeStopped(model.workspaces, told.workspaces);
+    }
     for (const item of this.limiter.admit(items, Date.now())) sink.show(item, () => this.d.openRoute(item.route));
     app.dock?.setBadge(badgeText(model));
     this.render();
@@ -274,16 +283,25 @@ export class Presence {
 
   /** Asks On-Demand which ports each of the person's running workspaces is listening on (at most fifteen, all at once), keeps the
       numbers for the menu, and offers to open an app whose Metro has just started on the device last used for it. A workspace
-      whose read fails keeps what was known; one no longer running is forgotten. */
-  private async readPorts(model: NowModel): Promise<void> {
+      whose read fails keeps what was known; one no longer running, or that On-Demand says is stopping or stopped, is forgotten.
+      Returns the workspaces On-Demand said are stopping or stopped, by wsKey. */
+  private async readPorts(model: NowModel): Promise<Set<string>> {
+    const stopped = new Set<string>();
     const reader = this.ports;
-    if (!reader) return;
+    if (!reader) return stopped;
     const running = model.workspaces.filter((w) => w.status === "running").slice(0, 15);
-    const readings: Reading[] = await Promise.all(running.map(async (w) => ({ owner: w.owner, name: w.name, ports: await reader(w.owner, w.name).catch(() => null) })));
+    const readings: Reading[] = await Promise.all(running.map(async (w): Promise<Reading> => {
+      const got = await reader(w.owner, w.name).catch(() => null);
+      if (got !== STOPPED) return { owner: w.owner, name: w.name, ports: got };
+      // Its Metro went with it: no port is known, and a Metro starting after it runs again is offered as at any start.
+      stopped.add(wsKey(w.owner, w.name));
+      return { owner: w.owner, name: w.name, ports: [] };
+    }));
     const listening = new Map<string, number[]>();
     const asking: { owner: string; name: string }[] = [];
     for (const r of readings) {
       const k = wsKey(r.owner, r.name);
+      if (stopped.has(k)) continue;
       const known = r.ports ?? this.listening.get(k);
       if (r.ports?.includes(ASK_PORT)) asking.push({ owner: r.owner, name: r.name });
       // The asking port is a request to this app, never a dev server: it is kept out of every list a forward or a page is chosen from.
@@ -306,6 +324,7 @@ export class Presence {
       return item;
     });
     for (const item of this.offerLimiter.admit(items, Date.now())) sink.show(item, clicks.get(item) ?? (() => this.d.openRoute(item.route)));
+    return stopped;
   }
 
   /** Reads each asking workspace's request in turn and answers those not seen before, until one reaches the person (a question or
