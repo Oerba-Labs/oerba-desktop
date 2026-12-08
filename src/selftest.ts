@@ -98,6 +98,9 @@ export async function runSelftest(h: Hooks): Promise<void> {
   let consentAnswer = true;
   let duringAsk: (() => void) | null = null;
   consent.ask = async (owner, name) => { consentAsks.push(`${owner}/${name}`); duringAsk?.(); return consentAnswer; };
+  // The panel's bar: the newest one alive. A bar closed a moment ago is destroyed a moment later, and until then it is still listed,
+  // unloading, and answers nothing; the first found by its address was sometimes that one, and a wait on it never ended.
+  const newestBar = (): Electron.WebContents | undefined => webContents.getAllWebContents().filter((w) => !w.isDestroyed() && w.getURL() === h.policy.simbarUrl).sort((x, y) => y.id - x.id)[0];
   const watchdog = setTimeout(() => { console.log("FAIL smoke run timed out"); h.dropScratch(); app.exit(1); }, 90_000);
   try {
     const other = h.config.otherOrigin;
@@ -286,7 +289,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("with Expo Go there, the address was opened and Device Hub was not", calls.includes(`/usr/bin/xcrun simctl openurl ${SIM} exp://127.0.0.1:${h.getRelay().list().find((x) => x.remote === 8081)?.local ?? 0}`) && !calls.some((c) => c.startsWith("/usr/bin/open ")), calls.join(" | "));
         check("the panel opened for that device", panel.open && started.join() === SIM, started.join());
         check("Oerba's page gave the panel its width, and no more", oerba.getBounds().width === W - deviceW(W) && before === W, `${before} -> ${oerba.getBounds().width} of ${W}`);
-        const bar = await until("the panel's bar", () => webContents.getAllWebContents().find((w) => w.getURL() === h.policy.simbarUrl));
+        const bar = await until("the panel's bar", () => newestBar());
         const said = await until("the bar's words", async () => { const t = String(await bar.executeJavaScript("document.getElementById('status').textContent")); return t.includes("stand-in") ? t : null; });
         check("the bar says why the panel could not start, and offers no Pop out", said.includes("a stand-in starts nothing") && !said.includes("Pop out"), said);
         check("the bar names the device and the workspace's app", await bar.executeJavaScript("document.getElementById('name').textContent + '|' + document.getElementById('app').textContent") === "iPhone 17 Pro|demo · Metro 8081");
@@ -542,7 +545,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
             const iosMenu = await labels();
             check("on iOS, the picker lists the Mac's simulators alone, and sets up iOS", panel.tab === "ios" && iosMenu.includes("iPhone 17") && !iosMenu.some((l) => l.startsWith("Selftest Phone")) && iosMenu.at(-1) === "Set up iOS…", iosMenu.join(" | "));
             // The bar's own Android tab (0.11.0): the simulator's picture goes, and the Mac's running emulator is shown, by the serial adb gave.
-            const barA = await until("the panel's bar", () => webContents.getAllWebContents().find((w) => w.getURL() === h.policy.simbarUrl));
+            const barA = await until("the panel's bar", () => newestBar());
             const simShown = panel.device;
             await barA.executeJavaScript("document.getElementById('tab-android').click(); 1");
             await until("the Android tab's emulator", () => panel.device === ID);
@@ -1097,6 +1100,10 @@ export async function runSelftest(h: Hooks): Promise<void> {
       const results: Record<string, unknown>[] = [];
       let fail = false;
       let serving = true;
+      // While `hold` is set, a build (not -list) waits for it, and `building` says one is waiting: a rebuild caught under way.
+      let hold: Promise<void> | null = null;
+      let building = false;
+      let stoppedBuilds = 0;
       const bodies: Record<string, string> = { "Demo.xcodeproj/project.pbxproj": "// pbx", "Demo/App.swift": "import SwiftUI", "scripts/phase.sh": "#!/bin/sh\n" };
       const listOf = (): { v: number; digest: string; files: { path: string; size: number; sha256: string; exec: boolean }[] } => {
         const files = Object.keys(bodies).sort().map((p) => ({ path: p, size: Buffer.byteLength(bodies[p]!), sha256: sha256(Buffer.from(bodies[p]!)), exec: p.endsWith(".sh") }));
@@ -1112,10 +1119,16 @@ export async function runSelftest(h: Hooks): Promise<void> {
           if (file === "/usr/bin/plutil") return { code: 0, stdout: "dev.example.demo\n" };
           return { code: 0, stdout: "" };
         };
-        swiftTools.build = async (file, args) => {
+        swiftTools.build = async (file, args, _timeoutMs, signal) => {
           builds.push([file, ...args]);
           if (args.includes("-list")) { const j = JSON.stringify({ project: { schemes: ["Demo"] } }); return { code: 0, out: `${j}\nUserInfo={a}`, stdout: j }; }
           const dd = args[args.indexOf("-derivedDataPath") + 1]!;
+          if (hold) {
+            building = true;
+            await Promise.race([hold, new Promise<void>((r) => signal?.addEventListener("abort", () => r()))]);
+            building = false;
+            if (signal?.aborted) { stoppedBuilds++; return { code: null, out: "", stdout: "" }; }
+          }
           if (fail) return { code: 65, out: `${path.dirname(dd)}/src/Demo/App.swift:1:8: error: no such module 'Nope'\n** BUILD FAILED **`, stdout: "" };
           mkdirSync(path.join(dd, "Build", "Products", "Debug-iphonesimulator", "Demo.app"), { recursive: true });
           return { code: 0, out: "", stdout: "" };
@@ -1187,10 +1200,42 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("  and the panel says it did not build", /did not build: Demo\/App\.swift:1:8: error: no such module 'Nope'/.test(panel?.status.status ?? ""), panel?.status.status);
         fail = false;
 
-        // Forget: the app launched is quit, the panel closed, and no save is built after.
+        // A rebuild under way when the person turns the panel to the Browser tab: built, but neither installed nor shown, and the
+        // panel left where they took it; the save is built once the panel is back on the iOS tab.
+        const installs = (): number => ran.filter((c) => c.includes("simctl install")).length;
+        let release: () => void = () => undefined;
+        hold = new Promise<void>((r) => { release = r; });
+        bodies["Demo/App.swift"] = "import SwiftUI // turned away";
+        await presence.swiftTick();
+        const i0 = installs();
+        const turned = presence.swiftTick();
+        await until("the rebuild under way", () => building);
+        panel?.setTab("browser", true);
+        hold = null;
+        release();
+        await turned;
+        check("a rebuild under way when the panel is turned to another tab builds on, but is neither installed nor shown there", installs() === i0 && panel?.tab === "browser" && stoppedBuilds === 0, `${installs() - i0} ${panel?.tab} ${stoppedBuilds}`);
+        panel?.setTab("ios", true);
+        await presence.swiftTick();
+        check("  and is built once the panel is back on the iOS tab", installs() === i0 + 1, String(installs() - i0));
+
+        // Forget pressed while a rebuild builds: the yes is taken back, so nothing is installed or launched after it; the app
+        // launched before is quit, the panel closed, and no save is built after.
+        hold = new Promise<void>((r) => { release = r; });
+        bodies["Demo/App.swift"] = "import SwiftUI // forgotten";
+        await presence.swiftTick();
+        const forgetting = presence.swiftTick();
+        await until("the rebuild under way", () => building);
         ran.length = 0;
-        await presence.forgetAllowed();
-        check("Forget quits the Swift app this app launched, by its bundle id", ran.includes(`/usr/bin/xcrun simctl terminate ${SIM} dev.example.demo`) && panel?.open === false, ran.join(" | "));
+        const forgot = presence.forgetAllowed();
+        await until("the build under way stopped", () => stoppedBuilds > 0, 5000).catch(() => false);
+        hold = null;
+        release();
+        await forgetting;
+        await forgot;
+        check("Forget pressed while a rebuild builds stops Xcode there and then", stoppedBuilds === 1, String(stoppedBuilds));
+        check("  and nothing is installed or launched after it", !ran.some((c) => c.includes("simctl install") || c.includes("simctl launch")), ran.join(" | "));
+        check("  and the Swift app launched before is quit, by its bundle id, and the panel closed", ran.includes(`/usr/bin/xcrun simctl terminate ${SIM} dev.example.demo`) && panel?.open === false, ran.join(" | "));
         bodies["Demo/App.swift"] = "import SwiftUI // after";
         const b3 = builds.length;
         await presence.swiftTick();
@@ -1214,6 +1259,11 @@ export async function runSelftest(h: Hooks): Promise<void> {
         presence.listening = new Map();
         presence.swiftReady = new Set();
       }
+      // Every bar this section closed is gone before the next opens its own: a closed bar's page is torn down a moment later, and
+      // one still going is no bar to find.
+      const t0 = Date.now();
+      const left = await until("the section's bars torn down", () => webContents.getAllWebContents().every((w) => w.isDestroyed() || w.getURL() !== h.policy.simbarUrl) ? "gone" : null).catch(() => "still there");
+      console.log(`note the Swift section's bars: ${left} after ${Date.now() - t0} ms`);
     }
 
     // 4i. Set up a device (0.9.0). With no Xcode, Dev Panel shows Set up a device rather than a line; its checks ask fixed programs
@@ -1238,7 +1288,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         const s0 = panel.status.setup;
         check("no Xcode: the iOS tab shows iOS's steps of Set up a device, with no device, Xcode next", panel.open && panel.tab === "ios" && s0?.view === "ios" && panel.device === null && s0.ios.next === "Xcode" && s0.ios.total === 4, `${panel.tab} ${s0?.view} ${JSON.stringify(s0?.ios.next)}`);
         check("its checks asked xcode-select alone, which said no, and nothing more", ran.length > 0 && ran.every((c) => c === "/usr/bin/xcode-select -p"), ran.join(" | "));
-        const bar = await until("the panel's bar", () => webContents.getAllWebContents().find((w) => w.getURL() === h.policy.simbarUrl));
+        const bar = await until("the panel's bar", () => newestBar());
         // Its back link leads to the cards, both platforms and the agent's.
         await until("the back link", async () => (await bar.executeJavaScript("!!document.querySelector('[data-act=\"setup-cards\"]')")) === true ? true : null);
         await bar.executeJavaScript("document.querySelector('[data-act=\"setup-cards\"]').click(); 1");

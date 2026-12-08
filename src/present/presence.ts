@@ -17,7 +17,7 @@ import { clean } from "./text";
 import { parseNow, roomStopped, type NowModel, type Workspace } from "./now";
 import type { RelayManager } from "../relay/manager";
 import { describe, expoHint, METRO_PORTS, pickerGroups, runtimeLabel, SWIFT_PORT } from "../sim/decide";
-import { buildAndRun, copyFiles, quitSwiftApps, swiftFolder, swiftTools } from "../sim/swiftbuild";
+import { buildAndRun, copyFiles, quitSwiftApps, swiftFolder, swiftTools, type Built } from "../sim/swiftbuild";
 import { listDevices, OnePress, openInSimulator, quitExpoGo, readyDevice, simulator } from "../sim/run";
 import { avdId, avdOf, describeAndroid, pickerEmulators, platformOf, type Emulator, type Platform } from "../sim/android";
 import { android, listEmulators, openOnEmulator, quitExpoGoOnEmulators, readyEmulator } from "../sim/android-run";
@@ -110,6 +110,9 @@ export interface Deps {
     either the simulator or (0.10.0) an Android emulator, where it reaches what the Mac reaches on the network as the person
     (SECURITY.md). Asked once for each workspace, whichever device, before anything of it is started, and kept (src/sim/remember.ts). main sets `ask` to its dialog; until it does, the
     answer is no. The self-test replaces it with a recorder. */
+/** How long a Swift project's copy may take (0.13.0): a press that would take longer stops, and the next goes on from there. */
+const SWIFT_COPY_MS = 15 * 60_000;
+
 export const consent = { ask: async (_owner: string, _name: string): Promise<boolean> => false };
 
 /** The person's answer to a workspace's request to open its app on a device (0.12.0; src/present/ask.ts): Open, this once; Always for
@@ -871,22 +874,33 @@ export class Presence {
       folder, built with Xcode for the panel's iPhone, installed, launched and shown in the panel; its outcome sent back to `lab ios`.
       Asked once for each workspace first, as a press of Open in Dev Panel is: the app and its build's own code run on this Mac, as the
       person. `quiet` is the watch's rebuild after a save, which asks nothing: without the yes (Forget pressed since) it stops. One
-      press at a time, as every device press. */
-  async buildSwift(owner: string, name: string, udid: string | null = null, opts: { quiet?: boolean } = {}): Promise<void> {
+      press at a time, as every device press. It goes on only while it is still wanted, asked before the copy's every file, before
+      Xcode first runs and again before the install: no Forget since it began, the workspace's yes still held, and the panel still
+      open in that workspace's room on the iOS tab; for the watch's rebuild, also still showing that workspace's Swift app (or
+      nothing) with Oerba's page at its room, so that a save never takes the panel, or the page, from what the person turned to.
+      The copy has a quarter of an hour. Whether the press ran (another holding the slot, it did not). */
+  async buildSwift(owner: string, name: string, udid: string | null = null, opts: { quiet?: boolean } = {}): Promise<boolean> {
     const panel = this.d.panel;
     const base = this.d.swiftBase;
-    if (!panel || !base || upstreamName(SWIFT_PORT, name, owner) === null) return;
+    if (!panel || !base || upstreamName(SWIFT_PORT, name, owner) === null) return false;
     const route = workspaceRoute(owner, name) ?? "#/";
-    await this.simPress.run(async () => {
+    const room = workspaceKey(owner, name);
+    const forgets = this.forgets;
+    // May the press go on running the workspace's code: no Forget since it began, the yes still held, the panel still open. Else
+    // the copy and Xcode, even one already running, stop.
+    const mayRun = (): boolean => this.forgets === forgets && this.d.memory.isAllowed(owner, name) && panel.isOpen();
+    // May it take the panel: as above, and the panel still in the workspace's room on the iOS tab; for the watch's rebuild, still
+    // showing that workspace's Swift app, or nothing, with Oerba's page there. Else nothing is installed or shown.
+    const wanted = (): boolean => mayRun() && (opts.quiet ? this.swiftShowing(owner, name) : panel.tab() === "ios" && (room === null || panel.room() === room));
+    const done = await this.simPress.run(async () => {
       if (!this.d.memory.isAllowed(owner, name)) {
         if (opts.quiet) { this.stopSwiftWatch(); return; }
-        const forgets = this.forgets;
         if (!(await consent.ask(owner, name)) || this.forgets !== forgets) return;
         this.d.memory.allow(owner, name);
         this.render();
       }
+      if (opts.quiet && !wanted()) { this.stopSwiftWatch(); return; }
       panel.useTab("ios");
-      const room = workspaceKey(owner, name);
       if (room !== null) {
         if (panel.here() !== room) this.d.openRoute(route);
         panel.belongTo(room);
@@ -903,32 +917,65 @@ export class Presence {
       // Read, and refused: most often two files that differ only in case, which a Mac's disk cannot hold both of (lab ios names them).
       if (list === null) { panel.say(clean(`${name}'s list of files could not be used on this Mac: see what lab ios says in the workspace.`, 200)); return; }
       if (!list.files.some((f) => f.path.startsWith(`${summary.project}/`))) { panel.say(clean(`${summary.project} is not among the files ${name} serves.`, 200)); return; }
+      // A press stopped because the person turned elsewhere leaves its save untried, so the watch builds it once the panel shows
+      // that workspace's app again; one stopped by Forget has no watch left to.
+      // The bar stops saying it builds, whichever tab it is on: what it said was under way is not.
+      const untried = (): void => {
+        const w = this.swiftWatch;
+        if (w && wsKey(w.owner, w.name) === wsKey(owner, name)) w.tried = "";
+        if (panel.isOpen()) panel.say(clean(`${name}'s build stopped.`, 120));
+      };
+      if (!wanted()) return;
       this.watchSwift(owner, name, list.digest);
       const dir = swiftFolder(base, owner, name);
-      const copied = await copyFiles(dir, list, (f) => this.swiftIo.file(owner, name, f), (done, of) => panel.loading(clean(`Copying ${name}'s files… ${done} of ${of}`, 120), deviceName))
+      const until = Date.now() + SWIFT_COPY_MS;
+      const copied = await copyFiles(dir, list, (f) => this.swiftIo.file(owner, name, f), (done, of) => panel.loading(clean(`Copying ${name}'s files… ${done} of ${of}`, 120), deviceName), () => mayRun() && Date.now() < until)
         .catch(() => ({ ok: false as const, why: "its files could not be written on this Mac", again: false }));
+      if (!copied.ok && "stopped" in copied) {
+        if (mayRun()) panel.say(clean(`${name}: its files took more than a quarter of an hour to copy. Press again to go on from there.`, 200));
+        else untried();
+        return;
+      }
       if (!copied.ok) {
         // A file changed while it was copied is copied again at the save's next digest, which the watch reads.
         if (copied.again) { const w = this.swiftWatch; if (w) w.tried = ""; }
         panel.say(clean(`${name}: ${copied.why}${copied.again ? "; copying again" : ""}.`, 200));
         return;
       }
+      if (!wanted()) { untried(); return; }
       const ready = await readyDevice(simulator.run, pick?.udid ?? null);
       if (ready.kind === "no-xcode" || ready.kind === "no-iphone") { panel.setup("ios"); return; }
       if (ready.kind !== "ready") { panel.say(`${describe({ kind: ready.kind }).title}.`); return; }
       const seen = { udid: ready.device.udid, name: clean(ready.device.name, 60) || "iPhone" };
       panel.loading(clean(`Building ${name} for ${seen.name}…`, 120), seen.name);
-      const built = await buildAndRun(simulator.run, swiftTools.build, { dir, project: summary.project, scheme: summary.scheme, udid: seen.udid, home: homedir() })
-        .catch(() => ({ ok: false as const, why: "the build could not be run", lines: [] as string[] }));
-      // The outcome goes back to lab ios, where the person or their agent reads it; not awaited, and its failure is nothing here.
-      void this.swiftIo.result(owner, name, resultBody(list.digest, built.ok, built.ok ? [] : built.lines.length > 0 ? built.lines : [built.why])).catch(() => false);
-      if (!built.ok) { panel.say(clean(`${name} did not build: ${built.why}`, 200)); return; }
+      const built = await buildAndRun(simulator.run, swiftTools.build, { dir, project: summary.project, scheme: summary.scheme, udid: seen.udid, home: homedir(), go: { start: opts.quiet ? wanted : mayRun, keep: mayRun, install: wanted } })
+        .catch((): Built => ({ ok: false, why: "the build could not be run", lines: [] }));
+      // Stopped before Xcode ran, or while it ran: nothing built, and the panel is the person's, wherever they took it.
+      if (!built.ok && (built.stopped === "before-build" || built.stopped === "during-build")) { untried(); return; }
+      // The outcome goes back to lab ios, where the person or their agent reads it; not awaited, and its failure is nothing here. A
+      // build stopped before its install built: that is what is sent.
+      void this.swiftIo.result(owner, name, resultBody(list.digest, built.ok || built.stopped === "before-install", built.ok || built.stopped ? [] : built.lines.length > 0 ? built.lines : [built.why])).catch(() => false);
+      if (!built.ok && built.stopped) { untried(); return; }
+      if (!built.ok) { if (wanted()) panel.say(clean(`${name} did not build: ${built.why}`, 200)); return; }
       this.launched.set(wsKey(owner, name), { udid: seen.udid, bundleId: built.bundleId });
       this.d.memory.set(owner, name, seen);
       this.d.memory.setPanel(seen);
+      if (!wanted()) { untried(); return; }
       await panel.show(seen.udid, seen.name, { owner, name, remote: SWIFT_PORT });
     });
     this.render();
+    return done.ran;
+  }
+
+  /** Whether the panel shows a workspace's Swift app, or nothing yet, open in its room on the iOS tab with Oerba's page there: what
+      the watch's rebuild may take. */
+  private swiftShowing(owner: string, name: string): boolean {
+    const panel = this.d.panel;
+    const room = workspaceKey(owner, name);
+    if (!panel || room === null) return false;
+    const ctx = panel.context();
+    return panel.isOpen() && panel.tab() === "ios" && panel.room() === room && panel.here() === room
+      && (ctx === null || (ctx.remote === SWIFT_PORT && wsKey(ctx.owner, ctx.name) === wsKey(owner, name)));
   }
 
   /** Watches a workspace's Swift project for a save while the panel is that workspace's, showing its Swift app or nothing yet (a
@@ -953,20 +1000,26 @@ export class Presence {
     const w = this.swiftWatch;
     const panel = this.d.panel;
     if (!w || !panel) return;
-    const ctx = panel.context();
-    const ours = ctx === null || (ctx.remote === SWIFT_PORT && wsKey(ctx.owner, ctx.name) === wsKey(w.owner, w.name));
     // The panel closed, in another room, on another tab or showing another app: the watch ends, and a press or the iOS tab chosen
-    // again starts it afresh, so a save never takes the panel from what the person turned to.
-    if (!panel.isOpen() || panel.tab() !== "ios" || panel.room() !== workspaceKey(w.owner, w.name) || !ours) { this.stopSwiftWatch(); return; }
-    if (this.simPress.running) return;
+    // again starts it afresh, so a save never takes the panel from what the person turned to. Oerba's page elsewhere for a while
+    // waits: nothing is built until it is back at the room.
+    const room = workspaceKey(w.owner, w.name);
+    const ctx = panel.context();
+    const another = ctx !== null && !(ctx.remote === SWIFT_PORT && wsKey(ctx.owner, ctx.name) === wsKey(w.owner, w.name));
+    if (!panel.isOpen() || panel.tab() !== "ios" || panel.room() !== room || another) { this.stopSwiftWatch(); return; }
+    if (this.simPress.running || panel.here() !== room) return;
     const s = parseSummary(await this.swiftIo.summary(w.owner, w.name).catch(() => null));
     if (s === null || this.swiftWatch !== w) return;
     const settled = s.digest === w.last;
     w.last = s.digest;
     if (settled && s.digest !== w.tried) {
+      // Tried once whatever the build says, so a list this Mac refuses is not read again every two seconds; but a rebuild that did
+      // not run (another press held the slot) is tried again at the next read.
+      const before = w.tried;
       w.tried = s.digest;
       const shown = panel.device();
-      await this.buildSwift(w.owner, w.name, shown && platformOf(shown.udid) === "ios" ? shown.udid : null, { quiet: true });
+      const ran = await this.buildSwift(w.owner, w.name, shown && platformOf(shown.udid) === "ios" ? shown.udid : null, { quiet: true });
+      if (!ran && this.swiftWatch === w && w.tried === s.digest) w.tried = before;
     }
   }
 

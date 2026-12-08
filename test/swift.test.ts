@@ -199,3 +199,104 @@ test("the menu offers Build in Dev Panel for a workspace serving its Swift proje
   const none = buildMenu({ inOerba: true, now, loginItem: false, paletteKey: true, chatKey: true, update: null, listening: new Map([["alice/demo", [3000]]]), devPanel: { open: false } });
   assert.ok(!(none.find((m) => m.label === "Workspaces")?.submenu?.find((m) => m.label === "demo")?.submenu ?? []).some((m) => m.label === "Build in Dev Panel"));
 });
+
+test("the review's answers in the reader: byte limits, parts, lone halves, left-out names, the long s, and a folder check that stays linear", () => {
+  // A path's bytes, not its characters; each part's; its parts.
+  const fill = (n: number): string => `${Array.from({ length: 5 }, () => "é".repeat(100)).join("/")}/${"a".repeat(n)}`;   // 1,005 bytes and n
+  assert.equal(relPath(fill(19)), true);                      // 1,024 bytes, in 1,024 - 500 characters
+  assert.equal(relPath(fill(20)), false);
+  assert.equal(relPath(`${"a".repeat(200)}/b`), true);
+  assert.equal(relPath(`${"a".repeat(201)}/b`), false);
+  assert.equal(relPath(Array.from({ length: 64 }, () => "a").join("/")), true);
+  assert.equal(relPath(Array.from({ length: 65 }, () => "a").join("/")), false);
+  assert.equal(relPath("a\uD800.swift"), false);
+  assert.equal(relPath("a\uDC00.swift"), false);
+  assert.equal(relPath("a\u{1F600}.swift"), true);
+  // What lab ios leaves out, file or folder, at any depth, and .git in any case: a list naming one is refused whole.
+  for (const p of [".git/config", "Sub/.GIT/config", "DerivedData/x", "a/build/x", "scripts/build", ".build/x", ".swiftpm/configuration/mirrors.json", "Demo.xcodeproj/xcuserdata/x"]) {
+    assert.equal(parseList({ v: 1, digest: D, files: [file(p, "x")] }), null, p);
+  }
+  assert.notEqual(parseList({ v: 1, digest: D, files: [file("Build/x", "x"), file("builder/y", "y")] }), null, "only the names themselves, in their own case");
+  // The long s and s are one name on a Mac's disk; so are a file and a folder of those names.
+  assert.equal(parseList({ v: 1, digest: D, files: [file("s.swift", "1"), file("ſ.swift", "2")] }), null);
+  assert.equal(parseList({ v: 1, digest: D, files: [file("s", "1"), file("ſ/x", "2")] }), null);
+  // A list built to make a square-of-the-length check slow: 4,000 paths of 63 folders and a file, each its own.
+  const deep = Array.from({ length: 4000 }, (_, i) => file(`${String(i).padStart(4, "0")}/${Array.from({ length: 62 }, () => "abcdefghijklmn").join("/")}/f`, "x"));
+  const t0 = Date.now();
+  assert.notEqual(parseList({ v: 1, digest: D, files: deep }), null);
+  assert.ok(Date.now() - t0 < 3000, `${Date.now() - t0} ms`);
+});
+
+test("the review's answers in the copy: a dropped file the build changed is removed, never through a link, and a copy stops when asked", async () => {
+  const base = mkdtempSync(path.join(tmpdir(), "oerba-swift-review-"));
+  try {
+    const dir = swiftFolder(base, "alice", "demo");
+    const bodies: Record<string, string> = { "Demo/A.swift": "a", "Demo/B.swift": "b", "Lib/C.swift": "c" };
+    const list = (): SwiftList => ({ digest: D, files: Object.keys(bodies).sort().map((p) => file(p, bodies[p]!)) });
+    const fetch = async (f: SwiftFile): Promise<Buffer | null> => Buffer.from(bodies[f.path] ?? "");
+    assert.equal((await copyFiles(dir, list(), fetch)).ok, true);
+    // The build rewrites B (a formatter, a generator); the workspace then removes it: it goes all the same.
+    writeFileSync(path.join(dir, "src", "Demo", "B.swift"), "b, as the build left it");
+    delete bodies["Demo/B.swift"];
+    const r = await copyFiles(dir, list(), fetch);
+    assert.deepEqual(r, { ok: true, fetched: 0, removed: 1 });
+    assert.ok(!existsSync(path.join(dir, "src", "Demo", "B.swift")));
+    // The build swaps Lib for a link to a folder outside; the workspace then removes C: the file outside, of that name, stays.
+    const outside = path.join(base, "outside");
+    mkdirSync(outside);
+    writeFileSync(path.join(outside, "C.swift"), "the person's own");
+    rmSync(path.join(dir, "src", "Lib"), { recursive: true });
+    symlinkSync(outside, path.join(dir, "src", "Lib"));
+    delete bodies["Lib/C.swift"];
+    await copyFiles(dir, list(), fetch);
+    assert.equal(readFileSync(path.join(outside, "C.swift"), "utf8"), "the person's own");
+    // Asked to stop: nothing more is fetched.
+    bodies["Demo/New1.swift"] = "1";
+    bodies["Demo/New2.swift"] = "2";
+    let asked = 0;
+    const got: string[] = [];
+    const stopped = await copyFiles(dir, list(), async (f) => { got.push(f.path); return fetch(f); }, undefined, () => asked++ < 0);
+    assert.deepEqual(stopped, { ok: false, why: "the copy was stopped", again: false, stopped: true });
+    assert.equal(got.length, 0);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("the review's answers in the build: stopped before Xcode runs, and again before the install", async () => {
+  const base = mkdtempSync(path.join(tmpdir(), "oerba-swift-stop-"));
+  const UDID = "5E5E5E5E-0000-4000-8000-5E5E5E5E5E5E";
+  try {
+    const dir = path.join(base, "w");
+    const ran: string[] = [];
+    const build: BuildRunner = async (_f, args) => {
+      ran.push(args.join(" "));
+      if (args.includes("-list")) { const j = JSON.stringify({ project: { schemes: ["Demo"] } }); return { code: 0, out: j, stdout: j }; }
+      mkdirSync(path.join(dir, "dd", "Build", "Products", "Debug-iphonesimulator", "Demo.app"), { recursive: true });
+      return { code: 0, out: "", stdout: "" };
+    };
+    const calls: string[] = [];
+    const run: Runner = async (_f, args) => { calls.push(args.join(" ")); return { code: 0, stdout: args[0] === "-extract" ? "dev.example.demo\n" : "" }; };
+    const no = (): boolean => false, yes = (): boolean => true;
+    const before = await buildAndRun(run, build, { dir, project: "Demo.xcodeproj", scheme: null, udid: UDID, home: "/", go: { start: no, keep: yes, install: yes } });
+    assert.ok(!before.ok && before.stopped === "before-build", JSON.stringify(before));
+    assert.equal(ran.length, 0, "not even -list, which fetches packages");
+    const late = await buildAndRun(run, build, { dir, project: "Demo.xcodeproj", scheme: null, udid: UDID, home: "/", go: { start: yes, keep: yes, install: no } });
+    assert.ok(!late.ok && late.stopped === "before-install", JSON.stringify(late));
+    assert.ok(ran.some((a) => a.endsWith(" build")) && !calls.some((c) => c.startsWith("simctl")), calls.join(" | "));
+    // Stopped while Xcode runs (Forget, the panel closed): it is told to stop, and nothing is installed.
+    let stopNow = false;
+    const slow: BuildRunner = async (_f, args, _t, signal) => {
+      if (args.includes("-list")) { const j = JSON.stringify({ project: { schemes: ["Demo"] } }); return { code: 0, out: j, stdout: j }; }
+      stopNow = true;
+      await new Promise<void>((r) => { if (signal?.aborted) r(); else signal?.addEventListener("abort", () => r()); });
+      return { code: null, out: "", stdout: "" };
+    };
+    calls.length = 0;
+    const during = await buildAndRun(run, slow, { dir, project: "Demo.xcodeproj", scheme: null, udid: UDID, home: "/", go: { start: yes, keep: () => !stopNow, install: yes } });
+    assert.ok(!during.ok && during.stopped === "during-build", JSON.stringify(during));
+    assert.equal(calls.length, 0);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});

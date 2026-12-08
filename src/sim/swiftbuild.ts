@@ -33,10 +33,11 @@ const QUICK = 30_000;
 
 export interface BuildRan { code: number | null; out: string; stdout: string }
 /** Runs xcodebuild: its output and errors together (`out`), and its output alone (`stdout`, where `-list -json` writes its JSON and
-    nothing else does), bounded (32 MB; `-quiet` prints warnings and errors alone). */
-export type BuildRunner = (file: string, args: readonly string[], timeoutMs: number) => Promise<BuildRan>;
-export const realBuildRunner: BuildRunner = (file, args, timeoutMs) => new Promise((resolve) => {
-  execFile(file, [...args], { timeout: timeoutMs, maxBuffer: 32_000_000, windowsHide: true }, (err, stdout, stderr) => {
+    nothing else does), bounded (32 MB; `-quiet` prints warnings and errors alone). `signal` stops it (SIGTERM) when Forget is pressed
+    or the panel closes while it runs. */
+export type BuildRunner = (file: string, args: readonly string[], timeoutMs: number, signal?: AbortSignal) => Promise<BuildRan>;
+export const realBuildRunner: BuildRunner = (file, args, timeoutMs, signal) => new Promise((resolve) => {
+  execFile(file, [...args], { timeout: timeoutMs, maxBuffer: 32_000_000, windowsHide: true, ...(signal ? { signal } : {}) }, (err, stdout, stderr) => {
     const code = err === null ? 0 : typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : null;
     const o = typeof stdout === "string" ? stdout : "";
     resolve({ code, out: `${o}\n${typeof stderr === "string" ? stderr : ""}`, stdout: o });
@@ -78,6 +79,18 @@ async function folderAt(dir: string): Promise<void> {
   }
 }
 
+/** Whether every folder from `root` down to `rel`'s parent is a real folder, no link among them: a file is removed only through
+    such, so that a link the build planted in the copy never takes a removal outside it. */
+async function realFoldersTo(root: string, rel: string): Promise<boolean> {
+  let at = root;
+  for (const p of rel.split("/").slice(0, -1)) {
+    at = path.join(at, p);
+    const st = await lstat(at).catch(() => null);
+    if (!st?.isDirectory() || st.isSymbolicLink()) return false;
+  }
+  return true;
+}
+
 /** The folders from `root` down to `rel`'s parent, each a real folder. */
 async function foldersTo(root: string, rel: string): Promise<void> {
   const parts = rel.split("/").slice(0, -1);
@@ -85,11 +98,12 @@ async function foldersTo(root: string, rel: string): Promise<void> {
   for (const p of parts) { at = path.join(at, p); await folderAt(at); }
 }
 
-export type Copied = { ok: true; fetched: number; removed: number } | { ok: false; why: string; again: boolean };
+export type Copied = { ok: true; fetched: number; removed: number } | { ok: false; why: string; again: boolean; stopped?: true };
 
 /** Makes `<dir>/src` the list. `fetch` gives a file's bytes from the workspace, or null. A file whose bytes are not what the list
-    says (changed while it was copied) stops the copy, to be made again at the next digest (`again`). */
-export async function copyFiles(dir: string, list: SwiftList, fetch: (f: SwiftFile) => Promise<Buffer | null>, progress: (done: number, of: number) => void = () => undefined): Promise<Copied> {
+    says (changed while it was copied) stops the copy, to be made again at the next digest (`again`). `go` is asked before each
+    file: false (Forget pressed, the panel turned elsewhere, the copy's time up) stops it there (`stopped`). */
+export async function copyFiles(dir: string, list: SwiftList, fetch: (f: SwiftFile) => Promise<Buffer | null>, progress: (done: number, of: number) => void = () => undefined, go: () => boolean = () => true): Promise<Copied> {
   await mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
   await folderAt(dir);
   const src = path.join(dir, "src");
@@ -102,20 +116,23 @@ export async function copyFiles(dir: string, list: SwiftList, fetch: (f: SwiftFi
     const st = await lstat(path.join(src, ...p.split("/"))).catch(() => null);
     if (st?.isFile() && st.size === r.size && st.mtimeMs === r.mtimeMs) had.set(p, r.kept);
   }
-  const todo = plan(had, list);
-  // Removed first, so that a file becoming a folder ("a" to "a/b") has its place.
+  const todo = plan(had, list, [...record.keys()]);
+  // Removed first, so that a file becoming a folder ("a" to "a/b") has its place: every file this app wrote that the list no longer
+  // has, as written or changed since, through real folders alone.
   let removed = 0;
   for (const p of todo.remove) {
     const at = path.join(src, ...p.split("/"));
     const st = await lstat(at).catch(() => null);
-    if (st && !st.isDirectory()) { await unlink(at).catch(() => undefined); removed++; }
+    if (st && !st.isDirectory() && (await realFoldersTo(src, p))) { await unlink(at).catch(() => undefined); removed++; }
     record.delete(p);
   }
   let fetched = 0;
   let bad: string | null = null;
+  let stopped = false;
   const queue = [...todo.fetch];
   const worker = async (): Promise<void> => {
-    for (let f = queue.shift(); f !== undefined && bad === null; f = queue.shift()) {
+    for (let f = queue.shift(); f !== undefined && bad === null && !stopped; f = queue.shift()) {
+      if (!go()) { stopped = true; return; }
       const bytes = await fetch(f);
       if (bytes === null || bytes.length !== f.size || sha256(bytes) !== f.sha256) { bad = f.path; return; }
       await foldersTo(src, f.path);
@@ -139,18 +156,37 @@ export async function copyFiles(dir: string, list: SwiftList, fetch: (f: SwiftFi
     await writeFile(part, JSON.stringify(Object.fromEntries(record)), { flag: "wx", mode: 0o600 });
     await rename(part, recordFile);
   }
+  if (stopped) return { ok: false, why: "the copy was stopped", again: false, stopped: true };
   if (bad !== null) return { ok: false, why: `${bad} changed while it was copied`, again: true };
   return { ok: true, fetched, removed };
 }
 
 export type Built =
   | { ok: true; app: string; bundleId: string }
-  | { ok: false; why: string; lines: string[] };
+  | { ok: false; why: string; lines: string[]; stopped?: "before-build" | "during-build" | "before-install" };
+
+/** When a build may go on (src/present/presence.ts): `start`, before Xcode first runs (`-list` fetches packages; the build runs the
+    project's own code); `keep`, asked every second while Xcode runs, false stopping it; `install`, before the app is installed. */
+export interface Go { start: () => boolean; keep: () => boolean; install: () => boolean }
+const always: Go = { start: () => true, keep: () => true, install: () => true };
+
+/** Runs xcodebuild, stopped as soon as `keep` says no; null when it was. */
+async function stoppable(build: BuildRunner, args: readonly string[], timeoutMs: number, keep: () => boolean): Promise<BuildRan | null> {
+  const ac = new AbortController();
+  const tick = setInterval(() => { if (!keep()) ac.abort(); }, 1000);
+  try {
+    const r = await build(XCRUN, args, timeoutMs, ac.signal);
+    return ac.signal.aborted ? null : r;
+  } finally {
+    clearInterval(tick);
+  }
+}
 
 /** The scheme to build: the one given, else the project's only one, else the one named as the project is; null and why otherwise. */
-async function chooseScheme(build: BuildRunner, kind: string, project: string, given: string | null, src: string, hide: readonly string[]): Promise<{ scheme: string } | { why: string; lines: string[] }> {
+async function chooseScheme(build: BuildRunner, kind: string, project: string, given: string | null, src: string, hide: readonly string[], keep: () => boolean): Promise<{ scheme: string } | { why: string; lines: string[]; stopped?: true }> {
   if (given !== null) return schemeName(given) ? { scheme: given } : { why: "the scheme lab ios named is not a plain name", lines: [] };
-  const r = await build(XCRUN, ["xcodebuild", "-list", "-json", kind, project], LIST_MS);
+  const r = await stoppable(build, ["xcodebuild", "-list", "-json", kind, project], LIST_MS, keep);
+  if (r === null) return { why: "the build was stopped", lines: [], stopped: true };
   if (r.code !== 0) {
     const lines = errorLines(r.out, src, hide);
     return { why: lines[0] ?? (r.code === null ? "Xcode took too long to read the project" : "Xcode could not read the project"), lines };
@@ -168,17 +204,24 @@ async function chooseScheme(build: BuildRunner, kind: string, project: string, g
   return { why: `the project has ${names.length} schemes (${names.slice(0, 4).join(", ")}): name one with lab ios --scheme`, lines: [] };
 }
 
-/** Builds the copy for the simulator `udid`, then installs and launches the app there. `home` is hidden from every line sent back. */
-export async function buildAndRun(run: Runner, build: BuildRunner, opts: { dir: string; project: string; scheme: string | null; udid: string; home: string }): Promise<Built> {
+/** Builds the copy for the simulator `udid`, then installs and launches the app there. `home` is hidden from every line sent back.
+    `go` says when it may go on (`Go`); stopped, it says where (`stopped`). */
+export async function buildAndRun(run: Runner, build: BuildRunner, opts: { dir: string; project: string; scheme: string | null; udid: string; home: string; go?: Go }): Promise<Built> {
+  const go = opts.go ?? always;
   if (!isUdid(opts.udid) || !relPath(opts.project)) return { ok: false, why: "nothing to build", lines: [] };
   const src = path.join(opts.dir, "src");
   const dd = path.join(opts.dir, "dd");
   const project = path.join(src, ...opts.project.split("/"));
   const kind = opts.project.endsWith(".xcworkspace") ? "-workspace" : "-project";
   const hide = [dd, opts.dir, opts.home];
-  const chosen = await chooseScheme(build, kind, project, opts.scheme, src, hide);
+  // Before -list too, which fetches the project's packages from wherever it names.
+  if (!go.start()) return { ok: false, why: "the build was stopped", lines: [], stopped: "before-build" };
+  const chosen = await chooseScheme(build, kind, project, opts.scheme, src, hide, go.keep);
+  if ("stopped" in chosen) return { ok: false, why: chosen.why, lines: [], stopped: "during-build" };
   if ("why" in chosen) return { ok: false, why: chosen.why, lines: chosen.lines };
-  const r = await build(XCRUN, ["xcodebuild", kind, project, "-scheme", chosen.scheme, "-destination", `id=${opts.udid}`, "-derivedDataPath", dd, "-configuration", "Debug", "-quiet", "CODE_SIGNING_ALLOWED=NO", "build"], BUILD_MS);
+  if (!go.start()) return { ok: false, why: "the build was stopped", lines: [], stopped: "before-build" };
+  const r = await stoppable(build, ["xcodebuild", kind, project, "-scheme", chosen.scheme, "-destination", `id=${opts.udid}`, "-derivedDataPath", dd, "-configuration", "Debug", "-quiet", "CODE_SIGNING_ALLOWED=NO", "build"], BUILD_MS, go.keep);
+  if (r === null) return { ok: false, why: "the build was stopped while it ran", lines: [], stopped: "during-build" };
   if (r.code !== 0) {
     const lines = errorLines(r.out, src, hide);
     return { ok: false, why: lines[0] ?? (r.code === null ? "the build took too long, or stopped" : "the build failed"), lines };
@@ -197,6 +240,7 @@ export async function buildAndRun(run: Runner, build: BuildRunner, opts: { dir: 
   const id = await run(PLUTIL, ["-extract", "CFBundleIdentifier", "raw", "-o", "-", path.join(app, "Info.plist")], QUICK);
   const bundleId = id.stdout.trim();
   if (id.code !== 0 || !/^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$/.test(bundleId)) return { ok: false, why: "the app's bundle id could not be read", lines: [] };
+  if (!go.install()) return { ok: false, why: "the build was stopped before it was installed", lines: [], stopped: "before-install" };
   if ((await run(XCRUN, ["simctl", "install", opts.udid, app], INSTALL_MS)).code !== 0) return { ok: false, why: "the simulator would not install the app", lines: [] };
   if ((await run(XCRUN, ["simctl", "launch", "--terminate-running-process", opts.udid, bundleId], QUICK)).code !== 0) return { ok: false, why: "the simulator would not launch the app", lines: [] };
   return { ok: true, app, bundleId };

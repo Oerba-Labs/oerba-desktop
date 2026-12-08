@@ -11,12 +11,22 @@ import { createHash } from "node:crypto";
 import { upstreamName } from "../relay/rules";
 import { SWIFT_PORT } from "../sim/decide";
 
-/** The contract's limits: files, each file's bytes, all of them, the list's bytes, and a path's characters. */
+/** The contract's limits: files, each file's bytes, all of them, and the list's files part, whose body carries a few bytes more
+    around it; a path's UTF-8 bytes (a Mac's PATH_MAX), each part's (APFS takes 255, and a file is written beside its place under a
+    name 19 bytes longer), and its parts, so that no check of a path's folders grows with the square of its length. */
 export const MAX_FILES = 20_000;
 export const MAX_FILE_BYTES = 50_000_000;
 export const MAX_TOTAL_BYTES = 500_000_000;
-export const MAX_LIST_BYTES = 4_000_000;
-export const MAX_PATH = 1024;
+export const MAX_LIST_BYTES = 4_000_000 + 256;
+export const MAX_PATH_BYTES = 1024;
+export const MAX_PART_BYTES = 200;
+export const MAX_PARTS = 64;
+/** The names `lab ios` leaves out, file or folder, at any depth; and `.git` in any case, which a Mac's disk does not tell apart. A
+    list naming one is not the contract's, and carries what git or Xcode would read as their own. */
+const LEFT_OUT = new Set(["DerivedData", "build", ".build", ".swiftpm", "xcuserdata"]);
+const leftOut = (part: string): boolean => LEFT_OUT.has(part) || part.normalize("NFC").toLowerCase() === ".git";
+/** Half of a UTF-16 pair on its own, which no file name can hold: written, it would become U+FFFD, and two such paths one file. */
+const LONE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 /** What `GET /swift` says: the project (its .xcodeproj or .xcworkspace, relative to the folder served), its scheme if `lab ios` was
     given one, and the files' count, bytes and digest. */
@@ -31,11 +41,14 @@ const exactKeys = (o: Record<string, unknown>, keys: readonly string[]): boolean
   return k.length === keys.length && k.every((x, i) => x === keys[i]);
 };
 
-/** A path the folder may hold: relative, `/` between its parts, none empty, `.` or `..`, no control character, at most 1,024
-    characters. Anything else is refused, never cleaned into something else. */
+/** A path the folder may hold: relative, `/` between its parts, none empty, `.` or `..`, no control character and no half of a
+    UTF-16 pair, at most 1,024 UTF-8 bytes, at most 64 parts of at most 200 bytes each. Anything else is refused, never cleaned into
+    something else. */
 export function relPath(v: unknown): v is string {
-  if (typeof v !== "string" || v.length === 0 || v.length > MAX_PATH || /[\x00-\x1f\x7f]/.test(v)) return false;
-  return v.split("/").every((p) => p !== "" && p !== "." && p !== "..");
+  if (typeof v !== "string" || v.length === 0 || v.length > MAX_PATH_BYTES || /[\x00-\x1f\x7f]/.test(v) || LONE.test(v)) return false;
+  if (Buffer.byteLength(v, "utf8") > MAX_PATH_BYTES) return false;
+  const parts = v.split("/");
+  return parts.length <= MAX_PARTS && parts.every((p) => p !== "" && p !== "." && p !== ".." && Buffer.byteLength(p, "utf8") <= MAX_PART_BYTES);
 }
 
 /** A scheme's name as it may be handed to xcodebuild: a letter or digit first, so that it can never be read as an option, then
@@ -58,8 +71,10 @@ export function parseSummary(body: Record<string, unknown> | null): SwiftSummary
 }
 
 /** The key two paths share on a Mac's disk, which by default does not tell case or Unicode's two spellings of an accent apart: two
-    of the list's paths with one key would be one file here, so such a list is refused. */
-const diskKey = (p: string): string => p.normalize("NFC").toLowerCase();
+    of the list's paths with one key would be one file here, so such a list is refused. Folded down, up and down again, so that
+    letters whose lower case alone differs (the long s, ſ, and s) meet; a fold wider than the disk's refuses a list it need not,
+    never the reverse. */
+const diskKey = (p: string): string => p.normalize("NFC").toLowerCase().toUpperCase().toLowerCase();
 
 /** Paths in the order `lab ios` sorts them, Python's: by code point, which is UTF-8's byte order (JavaScript's `<` compares UTF-16
     units, which put a character beyond U+FFFF before one from U+E000). */
@@ -78,6 +93,7 @@ export function parseList(body: Record<string, unknown> | null): SwiftList | nul
     if (typeof f !== "object" || f === null || Array.isArray(f) || !exactKeys(f as Record<string, unknown>, ["exec", "path", "sha256", "size"])) return null;
     const { path, size, sha256, exec } = f as Record<string, unknown>;
     if (!relPath(path) || !isCount(size, MAX_FILE_BYTES) || typeof sha256 !== "string" || !HEX64.test(sha256) || typeof exec !== "boolean") return null;
+    if (path.split("/").some(leftOut)) return null;
     const prev = out.at(-1);
     if (prev && !before(prev.path, path)) return null;
     const key = diskKey(path);
@@ -87,11 +103,17 @@ export function parseList(body: Record<string, unknown> | null): SwiftList | nul
     if (total > MAX_TOTAL_BYTES) return null;
     out.push({ path, size, sha256, exec });
   }
-  // A file whose path is a folder of another's ("a" and "a/b") could not both be written.
-  for (const f of out) {
-    const parts = diskKey(f.path).split("/");
-    for (let i = 1; i < parts.length; i++) if (keys.has(parts.slice(0, i).join("/"))) return null;
+  // A file whose path is a folder of another's ("a" and "a/b") could not both be written. Each folder is made once, climbing from a
+  // file's own until one already met, so the work is the folders' own length, not each path's square.
+  const folders = new Set<string>();
+  for (const key of keys) {
+    for (let end = key.lastIndexOf("/"); end > 0; end = key.lastIndexOf("/", end - 1)) {
+      const folder = key.slice(0, end);
+      if (folders.has(folder)) break;
+      folders.add(folder);
+    }
   }
+  for (const key of keys) if (folders.has(key)) return null;
   return { digest, files: out };
 }
 
@@ -103,14 +125,15 @@ export function swiftUrl(owner: string, name: string, route: "swift" | "swift/li
   return relPath(route.file) ? `https://${host}/swift/file?path=${encodeURIComponent(route.file)}` : null;
 }
 
-/** What a copy must do to make the folder the list: the files whose bytes or execute bit it has not (by the record of what it
-    wrote, `<sha256>` or `<sha256>+x`), and the files it wrote that the list no longer has. */
+/** What a copy must do to make the folder the list: the files whose bytes or execute bit it has not, as they stand (`had`, by the
+    record of what it wrote, `<sha256>` or `<sha256>+x`), and every file it ever wrote (`written`) that the list no longer has,
+    whether or not it is as written, so that nothing the workspace removed is built. */
 export const kept = (f: SwiftFile): string => `${f.sha256}${f.exec ? "+x" : ""}`;
-export function plan(had: ReadonlyMap<string, string>, list: SwiftList): { fetch: SwiftFile[]; remove: string[] } {
+export function plan(had: ReadonlyMap<string, string>, list: SwiftList, written: Iterable<string> = had.keys()): { fetch: SwiftFile[]; remove: string[] } {
   const want = new Set(list.files.map((f) => f.path));
   return {
     fetch: list.files.filter((f) => had.get(f.path) !== kept(f)),
-    remove: [...had.keys()].filter((p) => !want.has(p)).sort(),
+    remove: [...written].filter((p) => !want.has(p)).sort(),
   };
 }
 
