@@ -4,7 +4,7 @@
 
 import { app, globalShortcut, Menu, nativeImage, Notification, Tray, type MenuItemConstructorOptions } from "electron";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
 import { readWho } from "../setup/who";
@@ -19,7 +19,7 @@ import { clean } from "./text";
 import { parseNow, roomStopped, type NowModel, type Workspace } from "./now";
 import type { RelayManager } from "../relay/manager";
 import { describe, expoHint, METRO_PORTS, pickerGroups, runtimeLabel, SWIFT_PORT } from "../sim/decide";
-import { buildAndRun, copyFiles, quitSwiftApps, swiftFolder, swiftTools, type Built } from "../sim/swiftbuild";
+import { buildAndRun, copyFiles, quitSwiftApps, readSmall, swiftFolder, swiftTools, type Built } from "../sim/swiftbuild";
 import { listDevices, OnePress, openInSimulator, quitExpoGo, readyDevice, simulator } from "../sim/run";
 import { avdId, avdOf, describeAndroid, pickerEmulators, platformOf, type Emulator, type Platform } from "../sim/android";
 import { android, listEmulators, openOnEmulator, quitExpoGoOnEmulators, readyEmulator } from "../sim/android-run";
@@ -187,8 +187,8 @@ export class Presence {
   private readonly launched = new Map<string, { udid: string; bundleId: string }>();
   private launchedWrite: Promise<void> = Promise.resolve();
   /** The workspace whose Swift app the panel is building or showing, watched for a save: the digest last built (or tried), the one
-      last read, and how many reads of the project have failed for the save now waiting. */
-  private swiftWatch: { owner: string; name: string; tried: string; last: string; misses: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
+      last read, and how many times a rebuild of the save now waiting (`missedFor`) could not read or copy the project. */
+  private swiftWatch: { owner: string; name: string; tried: string; last: string; misses: number; missedFor: string; timer: ReturnType<typeof setTimeout> | null } | null = null;
   /** How often the watch reads the project's digest; the self-test calls swiftTick itself. */
   swiftWatchMs = 2000;
   /** How a workspace's Swift project is read and its builds' outcomes sent: at its Swift port's own door, as the person, by Deps'
@@ -898,13 +898,14 @@ export class Presence {
     const mayRun = (): boolean => this.forgets === forgets && this.d.memory.isAllowed(owner, name) && panel.isOpen();
     const ownTab = (): boolean => panel.isOpen() && panel.tab() === "ios" && (room === null || panel.room() === room);
     const wanted = (): boolean => mayRun() && (quiet ? this.swiftShowing(owner, name) : ownTab());
-    const tell = (status: string): void => { if (ownTab()) panel.say(clean(status, 200)); };
+    // The watch's rebuild speaks only while the panel shows that app, or nothing; the person's press, to its room's iOS tab.
+    const tell = (status: string): void => { if (ownTab() && (!quiet || this.swiftShowing(owner, name, true))) panel.say(clean(status, 200)); };
     // This workspace's watch, if it is the one watched; its save left for it to build again: once the panel shows the app again,
-    // or, after a read of the project that failed, at its next reads, three times at most for one save (a list too big to read is
-    // not fetched every two seconds).
+    // or, after a read or copy of the project that failed, at its next reads, three times at most for one save (a list too big to
+    // read, or a file the workspace never gives, is not fetched every two seconds).
     const watched = (): NonNullable<Presence["swiftWatch"]> | null => { const w = this.swiftWatch; return w && wsKey(w.owner, w.name) === wsKey(owner, name) ? w : null; };
     const again = (): void => { const w = watched(); if (w) w.tried = ""; };
-    const readFailed = (): void => { const w = watched(); if (w && quiet && ++w.misses < 3) w.tried = ""; };
+    const readFailed = (): void => { const w = watched(); if (w && ++w.misses < 3) w.tried = ""; };
     // Stopped once it had said it was under way: the save left to the watch, and the bar told, if it is still this press's.
     const untried = (): void => { again(); tell(`${name}'s build stopped.`); };
     const done = await this.simPress.run(async () => {
@@ -950,8 +951,8 @@ export class Presence {
         return;
       }
       if (!copied.ok) {
-        // A file changed while it was copied is copied again at the save's next digest, which the watch reads.
-        if (copied.again) again();
+        // A file that changed while it was copied, or could not be fetched, is tried again at the watch's next reads, three times.
+        if (copied.again) readFailed();
         tell(`${name}: ${copied.why}${copied.again ? "; copying again" : ""}.`);
         return;
       }
@@ -1019,7 +1020,7 @@ export class Presence {
     await this.launchedWrite;
     if (file !== null) {
       try {
-        const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
+        const parsed: unknown = JSON.parse((await readSmall(file, 64_000)) ?? "[]");
         if (Array.isArray(parsed)) {
           for (const v of parsed.slice(0, 200)) {
             const o = typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null;
@@ -1033,12 +1034,12 @@ export class Presence {
 
   /** Whether the panel shows a workspace's Swift app, or nothing yet, open in its room on the iOS tab with Oerba's page there: what
       the watch's rebuild may take. */
-  private swiftShowing(owner: string, name: string): boolean {
+  private swiftShowing(owner: string, name: string, pageAnywhere = false): boolean {
     const panel = this.d.panel;
     const room = workspaceKey(owner, name);
     if (!panel || room === null) return false;
     const ctx = panel.context();
-    return panel.isOpen() && panel.tab() === "ios" && panel.room() === room && panel.here() === room
+    return panel.isOpen() && panel.tab() === "ios" && panel.room() === room && (pageAnywhere || panel.here() === room)
       && (ctx === null || (ctx.remote === SWIFT_PORT && wsKey(ctx.owner, ctx.name) === wsKey(owner, name)));
   }
 
@@ -1047,9 +1048,9 @@ export class Presence {
       of many files is built once. A press for another workspace's moves the watch there. */
   private watchSwift(owner: string, name: string, digest: string): void {
     const w = this.swiftWatch;
-    if (w && wsKey(w.owner, w.name) === wsKey(owner, name)) { w.tried = digest; w.last = digest; w.misses = 0; return; }
+    if (w && wsKey(w.owner, w.name) === wsKey(owner, name)) { w.tried = digest; w.last = digest; return; }
     this.stopSwiftWatch();
-    const next = { owner, name, tried: digest, last: digest, misses: 0, timer: null as ReturnType<typeof setTimeout> | null };
+    const next = { owner, name, tried: digest, last: digest, misses: 0, missedFor: digest, timer: null as ReturnType<typeof setTimeout> | null };
     this.swiftWatch = next;
     this.scheduleSwiftTick(next);
   }
@@ -1077,6 +1078,8 @@ export class Presence {
     const settled = s.digest === w.last;
     w.last = s.digest;
     if (settled && s.digest !== w.tried) {
+      // A new save: its own three tries.
+      if (w.missedFor !== s.digest) { w.missedFor = s.digest; w.misses = 0; }
       // Tried once whatever the build says, so a list this Mac refuses is not read again every two seconds; but a rebuild that did
       // not run (another press held the slot) is tried again at the next read.
       const before = w.tried;

@@ -19,7 +19,8 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, unlink, writeFile, chmod } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, readdir, realpath, rename, rm, unlink, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { errorLines, folders, kept, plan, relPath, schemeName, sha256, type SwiftFile, type SwiftList } from "../present/swift";
@@ -42,6 +43,8 @@ export type BuildRunner = (file: string, args: readonly string[], timeoutMs: num
 const MAX_OUT = 32_000_000;
 const KILL_AFTER_MS = 5000;
 const PIPES_MS = 1000;
+/** Each build running, by the stop that ends its group at once: this app quitting ends them (`stopBuilds`). */
+const running = new Set<() => void>();
 /** xcodebuild in a process group of its own, so that a stop reaches every process the build started that stayed in it (the
     compilers, the build service, a build phase's script and what it ran): SIGTERM, then SIGKILL five seconds on. A process that put
     itself in a new session on purpose leaves the group, and runs on as anything the build started may (the yes is the guard). It is
@@ -61,6 +64,8 @@ export const realBuildRunner: BuildRunner = (file, args, timeoutMs, signal) => n
     group("SIGTERM");
     setTimeout(() => group("SIGKILL"), KILL_AFTER_MS).unref();
   };
+  const kill = (): void => { stopped = true; group("SIGKILL"); };
+  running.add(kill);
   const take = (into: Buffer[]) => (b: Buffer): void => { bytes += b.length; if (bytes > MAX_OUT) stop(); else into.push(b); };
   child.stdout.on("data", take(out));
   child.stderr.on("data", take(err));
@@ -70,6 +75,7 @@ export const realBuildRunner: BuildRunner = (file, args, timeoutMs, signal) => n
   const finish = (code: number | null): void => {
     if (settled) return;
     settled = true;
+    running.delete(kill);
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
     child.stdout.destroy();
@@ -82,6 +88,32 @@ export const realBuildRunner: BuildRunner = (file, args, timeoutMs, signal) => n
   child.on("close", (code) => finish(code));
 });
 
+/** Every build running ended, its whole group at once (SIGKILL): this app is quitting, and a build it started does not run on. */
+export function stopBuilds(): void {
+  for (const kill of [...running]) kill();
+}
+
+/** A small file of this app's own, read only if the disk shows a regular file of at most `max` bytes, opened without waiting and
+    following no link: the build runs as the person and could put a FIFO, a link or a huge file at the place, and a read that
+    waited for ever would hold the press, and Forget with it. Null otherwise. */
+export async function readSmall(file: string, max: number): Promise<string | null> {
+  const st = await lstat(file).catch(() => null);
+  if (!st?.isFile() || st.size > max) return null;
+  const h = await open(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW).catch(() => null);
+  if (h === null) return null;
+  try {
+    const now = await h.stat();
+    if (!now.isFile() || now.size > max) return null;
+    const buf = Buffer.alloc(now.size);
+    const { bytesRead } = await h.read(buf, 0, now.size, 0);
+    return buf.subarray(0, bytesRead).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    await h.close().catch(() => undefined);
+  }
+}
+
 /** How xcodebuild is run. The self-test puts a stand-in here; the app never does. */
 export const swiftTools: { build: BuildRunner } = { build: realBuildRunner };
 
@@ -90,10 +122,13 @@ export const swiftFolder = (base: string, owner: string, name: string): string =
 
 type Record_ = Map<string, { kept: string; size: number; mtimeMs: number }>;
 
+/** The record's most: 20,000 entries of a 768-byte path and a few numbers. */
+const MAX_RECORD_BYTES = 32_000_000;
+
 async function readRecord(file: string): Promise<Record_> {
   const out: Record_ = new Map();
   try {
-    const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
+    const parsed: unknown = JSON.parse((await readSmall(file, MAX_RECORD_BYTES)) ?? "{}");
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return out;
     for (const [p, v] of Object.entries(parsed as Record<string, unknown>)) {
       const o = typeof v === "object" && v !== null ? (v as Record<string, unknown>) : null;
@@ -151,8 +186,8 @@ async function foldersTo(root: string, rel: string): Promise<void> {
 
 export type Copied = { ok: true; fetched: number; removed: number } | { ok: false; why: string; again: boolean; stopped?: true };
 
-/** Makes `<dir>/src` the list. `fetch` gives a file's bytes from the workspace, or null. A file whose bytes are not what the list
-    says (changed while it was copied) stops the copy, to be made again at the next digest (`again`). `go` is asked before each
+/** Makes `<dir>/src` the list. `fetch` gives a file's bytes from the workspace, or null. A file that could not be fetched, or whose
+    bytes are not what the list says (changed while it was copied), stops the copy, to be made again (`again`). `go` is asked before each
     file: false (Forget pressed, the panel turned elsewhere, the copy's time up) stops it there (`stopped`). */
 export async function copyFiles(dir: string, list: SwiftList, fetch: (f: SwiftFile) => Promise<Buffer | null>, progress: (done: number, of: number) => void = () => undefined, go: () => boolean = () => true): Promise<Copied> {
   await mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
@@ -179,7 +214,7 @@ export async function copyFiles(dir: string, list: SwiftList, fetch: (f: SwiftFi
   }
   const todo = plan(had, list);
   let fetched = 0;
-  let bad: string | null = null;
+  let bad: { path: string; fetched: boolean } | null = null;
   let stopped = false;
   let failed = false;
   const queue = [...todo.fetch];
@@ -190,7 +225,7 @@ export async function copyFiles(dir: string, list: SwiftList, fetch: (f: SwiftFi
       for (let f = queue.shift(); f !== undefined && bad === null && !stopped && !failed; f = queue.shift()) {
         if (!go()) { stopped = true; return; }
         const bytes = await fetch(f);
-        if (bytes === null || bytes.length !== f.size || sha256(bytes) !== f.sha256) { bad = f.path; return; }
+        if (bytes === null || bytes.length !== f.size || sha256(bytes) !== f.sha256) { bad = { path: f.path, fetched: bytes !== null }; return; }
         await foldersTo(src, f.path);
         const at = path.join(src, ...f.path.split("/"));
         const part = `${at}.oerba-${randomBytes(6).toString("hex")}`;
@@ -218,7 +253,10 @@ export async function copyFiles(dir: string, list: SwiftList, fetch: (f: SwiftFi
   await writeFile(part, JSON.stringify(Object.fromEntries(next)), { flag: "wx", mode: 0o600 });
   await rename(part, recordFile);
   if (stopped) return { ok: false, why: "the copy was stopped", again: false, stopped: true };
-  if (bad !== null) return { ok: false, why: `${bad} changed while it was copied`, again: true };
+  if (bad !== null) {
+    const b: { path: string; fetched: boolean } = bad;
+    return { ok: false, why: b.fetched ? `${b.path} changed while it was copied` : `${b.path} could not be fetched`, again: true };
+  }
   if (failed) return { ok: false, why: "its files could not be written on this Mac", again: false };
   return { ok: true, fetched, removed };
 }

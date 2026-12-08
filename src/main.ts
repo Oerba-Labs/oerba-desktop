@@ -31,6 +31,7 @@ import { getJsonObject } from "./present/fetch";
 import { SimPanel, type Tab } from "./sim/panel";
 import type { WebTarget } from "./sim/webview";
 import { DeviceMemory } from "./sim/remember";
+import { stopBuilds } from "./sim/swiftbuild";
 import { platformOf } from "./sim/android";
 import { SplitMemory } from "./sim/split";
 import { onDemandPorts, wsKey } from "./present/ports";
@@ -476,5 +477,5 @@ app.on("before-quit", (e) => {
     }
   })();
 });
-app.on("will-quit", () => { presence?.stop(); updater.stop(); void relay.stopAll(); });
+app.on("will-quit", () => { presence?.stop(); updater.stop(); void relay.stopAll(); stopBuilds(); });
 app.on("window-all-closed", () => { /* the menu bar item keeps the app running */ });

@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { errorLines, folders, parseList, parseSummary, plan, projectPath, relPath, resultBody, schemeName, sha256, swiftUrl, MAX_FILE_BYTES, type SwiftFile, type SwiftList } from "../src/present/swift";
 import { appLabel, SWIFT_PORT } from "../src/sim/decide";
-import { buildAndRun, copyFiles, quitSwiftApps, realBuildRunner, swiftFolder, type BuildRunner } from "../src/sim/swiftbuild";
+import { buildAndRun, copyFiles, quitSwiftApps, readSmall, realBuildRunner, stopBuilds, swiftFolder, type BuildRunner } from "../src/sim/swiftbuild";
+import { execFileSync } from "node:child_process";
 import { RelayManager } from "../src/relay/manager";
 import { buildMenu } from "../src/present/menu";
 import type { Runner } from "../src/sim/run";
@@ -382,6 +383,46 @@ test("the second review's answers in the build: a stop reaches the build's whole
     assert.match(r3.stdout, /done/);
     assert.ok(Date.now() - t3 < 5000, `${Date.now() - t3} ms`);
     try { process.kill(-pgidIn(f3), "SIGKILL"); } catch { /* gone */ }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("the third review's answers: a FIFO or a huge file where the app keeps its own holds nothing, a fetch that failed says so, and quitting ends a build", async () => {
+  const base = mkdtempSync(path.join(tmpdir(), "oerba-swift-third-"));
+  try {
+    // A FIFO, a link and a file past the bound: each refused at once, never waited on.
+    const fifo = path.join(base, "fifo");
+    execFileSync("/usr/bin/mkfifo", [fifo]);
+    const t0 = Date.now();
+    assert.equal(await readSmall(fifo, 1000), null);
+    assert.ok(Date.now() - t0 < 1000, `${Date.now() - t0} ms`);
+    writeFileSync(path.join(base, "small"), "hello");
+    symlinkSync(path.join(base, "small"), path.join(base, "link"));
+    assert.equal(await readSmall(path.join(base, "link"), 1000), null);
+    assert.equal(await readSmall(path.join(base, "small"), 4), null);
+    assert.equal(await readSmall(path.join(base, "small"), 1000), "hello");
+    // The copy's record made a FIFO by the build: the copy goes on, fetching what it cannot vouch for.
+    const dir = swiftFolder(base, "alice", "demo");
+    const list: SwiftList = { digest: D, files: [file("Demo/A.swift", "a")] };
+    assert.equal((await copyFiles(dir, list, async () => Buffer.from("a"))).ok, true);
+    rmSync(path.join(dir, "files.json"));
+    execFileSync("/usr/bin/mkfifo", [path.join(dir, "files.json")]);
+    const t1 = Date.now();
+    const r = await copyFiles(dir, list, async () => Buffer.from("a"));
+    assert.ok(Date.now() - t1 < 3000, `${Date.now() - t1} ms`);
+    assert.deepEqual(r, { ok: true, fetched: 1, removed: 0 });
+    // A file the workspace does not give is said as such, not as changed.
+    const gone = await copyFiles(dir, { digest: D, files: [...list.files, file("Demo/B.swift", "b")] }, async (f) => (f.path === "Demo/B.swift" ? null : Buffer.from("a")));
+    assert.deepEqual(gone, { ok: false, why: "Demo/B.swift could not be fetched", again: true });
+    // This app quitting ends a build under way, its whole group.
+    const pidFile = path.join(base, "pid");
+    const running = realBuildRunner("/bin/sh", ["-c", `echo $$ > '${pidFile}'; sleep 60 & sleep 60`], 60_000);
+    while (!existsSync(pidFile) || readFileSync(pidFile, "utf8").trim() === "") await new Promise((res) => setTimeout(res, 20));
+    stopBuilds();
+    assert.equal((await running).code, null);
+    await new Promise((res) => setTimeout(res, 300));
+    assert.throws(() => process.kill(-Number(readFileSync(pidFile, "utf8").trim()), 0));
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

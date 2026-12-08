@@ -203,7 +203,8 @@ only wires them in.
   - *A save rebuilds it.* While the panel is open in that workspace's room on the iOS tab, showing its Swift app or nothing (that
     app's failed build), with Oerba's page at that room, the app reads `/swift` every two seconds, and a new digest that holds for
     one more read is copied and built again on the panel's device, with no question (the yes kept: without it, the watch ends). A
-    read of the project that fails is tried again at the next reads, three times at most for one save. The watch ends with Forget,
+    read or copy of the project that fails (a file not given, or not the list's) is tried again at the next reads, three times at
+    most for one save. The watch ends with Forget,
     the panel closing, or the panel showing another app (another workspace's, or an Expo app); on another tab, in another room, or
     with Oerba's page elsewhere, it waits, reading nothing, and builds the latest save once the panel shows that workspace's app
     again. A rebuild after a save never brings the window forward. A workspace that saves without end is built without end, one
@@ -211,15 +212,19 @@ only wires them in.
   - *A press goes on only while it may.* Forget pressed, the workspace's yes gone or the panel closed stop it: the copy before its
     next file (a file being fetched has its minute), and Xcode before it starts or, already running, within a second: SIGTERM to
     its process group (xcodebuild, Xcode's build service, the compilers, a build phase's script and what that ran), SIGKILL five
-    seconds on; nothing is installed or launched after it. A process the build put in a new session of its own on purpose leaves
-    the group and runs on, as anything the project's code starts may, since the yes; so may a process it left running from an
-    earlier build. The press settles when xcodebuild has gone, whatever such a process holds open, so Forget, which waits for the
-    press, is never held by one.
+    seconds on. The install and the launch are each asked for first, and an app launched while Forget came is quit at once, so
+    none is left running after it. A process the build put in a new session of its own on purpose leaves the group and runs on, as
+    anything the project's code starts may, since the yes; so may a process it left running from an earlier build. The press
+    settles when xcodebuild has gone, whatever such a process holds open; and the app's own small files in its folder (the copy's
+    record, the apps launched) are read only when the disk shows a regular file of bounded size, opened without waiting and
+    following no link, so a FIFO or a huge file the build put there holds nothing. So Forget, which waits for the press, is held
+    by none of these. Quitting Oerba ends a build under way, its whole group at once (SIGKILL).
   - *A press takes the panel only while it is wanted there.* The panel turned to another tab or room (for a rebuild after a save:
     also showing another app, or Oerba's page elsewhere) lets the build finish, but nothing is shown: the app is installed and
     launched in its simulator only if the panel is still where the press was made, and is left there otherwise, the panel where
     the person took it. What a press says (its progress, a failure, a stop) goes to that room's iOS tab alone, never to the Browser
-    tab or another room's; a rebuild after a save opens no Set up screen. A copy may take a quarter of an hour, and the next press
+    tab or another room's, and a rebuild after a save's only while the panel shows that app, or nothing; it opens no Set up
+    screen. A copy may take a quarter of an hour, and the next press
     goes on from where it stopped.
   - *What is sent back.* `POST /swift/result` to the same door: version 1, the digest built, whether it built, and at most 40 lines of
     at most 300 characters, under 64 KB: xcodebuild's error lines alone, each path in the copy made relative to the project and the
