@@ -1114,11 +1114,11 @@ export async function runSelftest(h: Hooks): Promise<void> {
         };
         swiftTools.build = async (file, args) => {
           builds.push([file, ...args]);
-          if (args.includes("-list")) return { code: 0, out: JSON.stringify({ project: { schemes: ["Demo"] } }) };
+          if (args.includes("-list")) { const j = JSON.stringify({ project: { schemes: ["Demo"] } }); return { code: 0, out: `${j}\nUserInfo={a}`, stdout: j }; }
           const dd = args[args.indexOf("-derivedDataPath") + 1]!;
-          if (fail) return { code: 65, out: `${path.dirname(dd)}/src/Demo/App.swift:1:8: error: no such module 'Nope'\n** BUILD FAILED **` };
+          if (fail) return { code: 65, out: `${path.dirname(dd)}/src/Demo/App.swift:1:8: error: no such module 'Nope'\n** BUILD FAILED **`, stdout: "" };
           mkdirSync(path.join(dd, "Build", "Products", "Debug-iphonesimulator", "Demo.app"), { recursive: true });
-          return { code: 0, out: "" };
+          return { code: 0, out: "", stdout: "" };
         };
         presence.swiftIo = {
           summary: async () => {

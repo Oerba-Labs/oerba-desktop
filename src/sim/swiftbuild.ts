@@ -25,18 +25,21 @@ import type { Runner } from "./run";
 
 const XCRUN = "/usr/bin/xcrun";
 const PLUTIL = "/usr/bin/plutil";
-const LIST_MS = 120_000;
+/** `-list` resolves the project's Swift packages first, which a first copy may take minutes to fetch. */
+const LIST_MS = 10 * 60_000;
 const BUILD_MS = 20 * 60_000;
 const INSTALL_MS = 120_000;
 const QUICK = 30_000;
 
-export interface BuildRan { code: number | null; out: string }
-/** Runs xcodebuild: its output and errors together, bounded (32 MB; `-quiet` prints warnings and errors alone). */
+export interface BuildRan { code: number | null; out: string; stdout: string }
+/** Runs xcodebuild: its output and errors together (`out`), and its output alone (`stdout`, where `-list -json` writes its JSON and
+    nothing else does), bounded (32 MB; `-quiet` prints warnings and errors alone). */
 export type BuildRunner = (file: string, args: readonly string[], timeoutMs: number) => Promise<BuildRan>;
 export const realBuildRunner: BuildRunner = (file, args, timeoutMs) => new Promise((resolve) => {
   execFile(file, [...args], { timeout: timeoutMs, maxBuffer: 32_000_000, windowsHide: true }, (err, stdout, stderr) => {
     const code = err === null ? 0 : typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : null;
-    resolve({ code, out: `${typeof stdout === "string" ? stdout : ""}\n${typeof stderr === "string" ? stderr : ""}` });
+    const o = typeof stdout === "string" ? stdout : "";
+    resolve({ code, out: `${o}\n${typeof stderr === "string" ? stderr : ""}`, stdout: o });
   });
 });
 
@@ -145,21 +148,24 @@ export type Built =
   | { ok: false; why: string; lines: string[] };
 
 /** The scheme to build: the one given, else the project's only one, else the one named as the project is; null and why otherwise. */
-async function chooseScheme(build: BuildRunner, kind: string, project: string, given: string | null): Promise<{ scheme: string } | { why: string }> {
-  if (given !== null) return schemeName(given) ? { scheme: given } : { why: "the scheme lab ios named is not a plain name" };
+async function chooseScheme(build: BuildRunner, kind: string, project: string, given: string | null, src: string, hide: readonly string[]): Promise<{ scheme: string } | { why: string; lines: string[] }> {
+  if (given !== null) return schemeName(given) ? { scheme: given } : { why: "the scheme lab ios named is not a plain name", lines: [] };
   const r = await build(XCRUN, ["xcodebuild", "-list", "-json", kind, project], LIST_MS);
+  if (r.code !== 0) {
+    const lines = errorLines(r.out, src, hide);
+    return { why: lines[0] ?? (r.code === null ? "Xcode took too long to read the project" : "Xcode could not read the project"), lines };
+  }
   let names: string[] = [];
   try {
-    const start = r.out.indexOf("{");
-    const j = JSON.parse(r.out.slice(start, r.out.lastIndexOf("}") + 1)) as Record<string, { schemes?: unknown } | undefined>;
+    const j = JSON.parse(r.stdout) as Record<string, { schemes?: unknown } | undefined>;
     const s = (j["project"] ?? j["workspace"])?.schemes;
     names = Array.isArray(s) ? s.filter(schemeName) : [];
   } catch { /* none read */ }
   if (names.length === 1) return { scheme: names[0]! };
   const base = path.basename(project).replace(/\.(xcodeproj|xcworkspace)$/, "");
   if (names.includes(base)) return { scheme: base };
-  if (names.length === 0) return { why: "Xcode found no scheme in the project" };
-  return { why: `the project has ${names.length} schemes (${names.slice(0, 4).join(", ")}): name one with lab ios --scheme` };
+  if (names.length === 0) return { why: "Xcode found no scheme in the project", lines: [] };
+  return { why: `the project has ${names.length} schemes (${names.slice(0, 4).join(", ")}): name one with lab ios --scheme`, lines: [] };
 }
 
 /** Builds the copy for the simulator `udid`, then installs and launches the app there. `home` is hidden from every line sent back. */
@@ -170,8 +176,8 @@ export async function buildAndRun(run: Runner, build: BuildRunner, opts: { dir: 
   const project = path.join(src, ...opts.project.split("/"));
   const kind = opts.project.endsWith(".xcworkspace") ? "-workspace" : "-project";
   const hide = [dd, opts.dir, opts.home];
-  const chosen = await chooseScheme(build, kind, project, opts.scheme);
-  if ("why" in chosen) return { ok: false, why: chosen.why, lines: [] };
+  const chosen = await chooseScheme(build, kind, project, opts.scheme, src, hide);
+  if ("why" in chosen) return { ok: false, why: chosen.why, lines: chosen.lines };
   const r = await build(XCRUN, ["xcodebuild", kind, project, "-scheme", chosen.scheme, "-destination", `id=${opts.udid}`, "-derivedDataPath", dd, "-configuration", "Debug", "-quiet", "CODE_SIGNING_ALLOWED=NO", "build"], BUILD_MS);
   if (r.code !== 0) {
     const lines = errorLines(r.out, src, hide);

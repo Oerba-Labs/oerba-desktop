@@ -144,11 +144,12 @@ test("the build runs fixed words with the project's scheme, finds the app in its
     let schemes = ["Demo"];
     const build: BuildRunner = async (file, args) => {
       ran.push([file, ...args]);
-      if (args.includes("-list")) return { code: 0, out: `note: something\n${JSON.stringify({ project: { schemes } })}` };
-      if (fail) return { code: 65, out: `${dir}/src/Demo/App.swift:3:1: error: expected '}'\n** BUILD FAILED **` };
+      // As Xcode does: the JSON on stdout, and on stderr words with braces of their own.
+      if (args.includes("-list")) { const j = JSON.stringify({ project: { schemes } }); return { code: 0, out: `${j}\nDVTErrorPresenter: UserInfo={a}`, stdout: j }; }
+      if (fail) return { code: 65, out: `${dir}/src/Demo/App.swift:3:1: error: expected '}'\n** BUILD FAILED **`, stdout: "" };
       const products = path.join(dir, "dd", "Build", "Products", "Debug-iphonesimulator", "Demo.app");
       mkdirSync(products, { recursive: true });
-      return { code: 0, out: "" };
+      return { code: 0, out: "", stdout: "" };
     };
     const calls: string[] = [];
     const run: Runner = async (file, args) => { calls.push([file, ...args].join(" ")); return { code: 0, stdout: args[0] === "-extract" ? "dev.example.demo\n" : "" }; };
