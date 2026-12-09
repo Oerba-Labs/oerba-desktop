@@ -207,14 +207,16 @@ only wires them in.
     no profile named, and with the project's own codesign flags emptied (`OTHER_CODE_SIGN_FLAGS=`). Xcode signs with
     `--timestamp=none`, so Apple's timestamp server is not asked. A setting on xcodebuild's command line overrides the project's
     own, a conditional `[sdk=…]` variant included, which is why each signing setting is named. The flags are named because a trial
-    of 9 Dec showed they must be: a throwaway project of ours whose `OTHER_CODE_SIGN_FLAGS` named an identity (one that does not
-    exist) had Xcode run `codesign --sign - --sign <it>`, codesign taking the last, and the build failed looking for it; with the
-    flags emptied the same project built ad hoc, as did one setting `EXPANDED_CODE_SIGN_IDENTITY` and one setting the identity,
-    the style and the flags for the simulator alone. So Oerba's words never have Xcode sign with a certificate, whatever the
-    project's settings say; a build phase of the project's, running as the person, can still run `codesign` with whatever the
-    person's keychain lets it, as any program the person runs can (the once-per-workspace question's). Signed so, Xcode embeds the
-    app's simulated entitlements: its application-identifier, and whatever the project's own entitlements file names. The
-    simulator's keychain refuses every item to an app with none (-34018), so from 0.13.0 to 0.13.2, built with
+    of 9 Dec showed they must be: on the Xcode we tried (27.2), a throwaway project of ours whose `OTHER_CODE_SIGN_FLAGS` named an
+    identity (one that does not exist) had Xcode run `codesign --sign - --sign <it>`, codesign taking the last, and the build
+    failed looking for it; with the flags emptied the same project built ad hoc, as did one setting `EXPANDED_CODE_SIGN_IDENTITY`
+    and one setting the identity, the style and the flags for the simulator alone. So in every case tried (the project's codesign
+    flags, `EXPANDED_CODE_SIGN_IDENTITY`, simulator-only variants; not embedded frameworks' own signing, Swift packages' binary
+    targets or sub-projects, nor another Xcode) Oerba's words had Xcode sign with no certificate, and the flags are emptied
+    whichever order Xcode puts them in; a build phase of the project's, running as the person, can still run `codesign` with
+    whatever the person's keychain lets it, as any program the person runs can (the once-per-workspace question's). Signed so,
+    Xcode embeds the app's simulated entitlements: its application-identifier, and whatever the project's own entitlements file
+    names. The simulator's keychain refuses every item to an app with none (-34018), so from 0.13.0 to 0.13.2, built with
     `CODE_SIGNING_ALLOWED=NO`, a workspace's app could keep nothing there: on 9 Dec an app's device secret, so its sign-in failed
     before it reached its server. What the entitlements let the app do is inside the panel's simulator alone. Claiming another
     app's keychain items there (by another app's identifier, or an access group named in its entitlements) adds nothing to what

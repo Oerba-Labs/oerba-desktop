@@ -41,8 +41,8 @@ const QUICK = 30_000;
     item (-34018). Unsigned, as `CODE_SIGNING_ALLOWED=NO` built it from 0.13.0 to 0.13.2, an app embedded none: on 9 Dec a
     workspace's app could not keep its own device secret, so its sign-in failed before it asked its server anything.
     A setting on xcodebuild's command line overrides the project's own, conditional `[sdk=…]` variants included, which is why
-    each signing setting is named here. `OTHER_CODE_SIGN_FLAGS=` is one of them: a project's own flags are appended after Xcode's
-    `--sign -`, and codesign takes the last `--sign`, so a project naming an identity there had Xcode sign with it (a trial of 9
+    each signing setting is named here. `OTHER_CODE_SIGN_FLAGS=` is one of them: on the Xcode tried (27.2) a project's own flags are
+    appended after Xcode's `--sign -`, and codesign takes the last `--sign`, so a project naming an identity there had Xcode sign with it (a trial of 9
     Dec, with an identity that does not exist: `--sign - --sign <it>`, and the build failed looking for it). With the flag
     emptied here the same project built ad hoc, as did one setting `EXPANDED_CODE_SIGN_IDENTITY` and one setting the identity,
     the style and the flags for the simulator alone. A build phase of the project's still runs as the person and could sign with
