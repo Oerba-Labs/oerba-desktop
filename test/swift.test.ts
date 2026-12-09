@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, symlinkSync, statSync, lstatSync, mkdirSync, existsSync, readdirSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { errorLines, folders, parseList, parseSummary, plan, projectPath, relPath, resultBody, schemeName, sha256, swiftUrl, MAX_FILE_BYTES, type SwiftFile, type SwiftList } from "../src/present/swift";
+import { errorLines, folders, forwardNote, parseList, parseSummary, plan, projectPath, relPath, resultBody, schemeName, sha256, swiftForwardPorts, swiftUrl, MAX_FILE_BYTES, type SwiftFile, type SwiftList } from "../src/present/swift";
 import { appLabel, SWIFT_PORT } from "../src/sim/decide";
 import { buildAndRun, copyFiles, quitSwiftApps, readSmall, realBuildRunner, stopBuilds, swiftFolder, type BuildRunner } from "../src/sim/swiftbuild";
 import { execFileSync } from "node:child_process";
@@ -426,4 +426,31 @@ test("the third review's answers: a FIFO or a huge file where the app keeps its 
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+});
+
+test("a Swift build forwards the ports the workspace says it listens on, once each, and a port the person stopped stays stopped until they press", () => {
+  // Only what On-Demand said: a workspace that has said nothing has none forwarded, not the usual ports guessed for the menu.
+  assert.deepEqual(swiftForwardPorts(undefined, [], new Set(), true), []);
+  assert.deepEqual(swiftForwardPorts([], [], new Set(), true), []);
+  // In On-Demand's order, each once, never the Swift port, never one already forwarded for the workspace.
+  assert.deepEqual(swiftForwardPorts([8000, 3000, 8000, SWIFT_PORT, 5173], [5173], new Set(), true), [8000, 3000]);
+  // A rebuild or a port read leaves out what this watch already tried (the person may have stopped it); the press does not.
+  const tried = new Set([8000]);
+  assert.deepEqual(swiftForwardPorts([8000, 3000], [], tried, false), [3000]);
+  assert.deepEqual(swiftForwardPorts([8000, 3000], [], tried, true), [8000, 3000]);
+  assert.deepEqual(swiftForwardPorts([8000], [8000], tried, true), []);
+});
+
+test("the bar says what a Swift build's forwards did: a number taken here or a refusal first, else the numbers on localhost", () => {
+  assert.equal(forwardNote("orpheus", []), null);
+  assert.equal(forwardNote("orpheus", [{ remote: 8000, local: 8000 }]), "orpheus's 8000 is on this Mac's localhost.");
+  assert.equal(forwardNote("orpheus", [{ remote: 8000, local: 8000 }, { remote: 3000, local: 3000 }]), "orpheus's 8000 and 3000 are on this Mac's localhost.");
+  assert.equal(forwardNote("demo", [8000, 3000, 5173, 4000].map((n) => ({ remote: n, local: n }))), "demo's 8000, 3000, 5173 and 4000 are on this Mac's localhost.");
+  assert.equal(forwardNote("demo", [8000, 3000, 5173, 4000, 9000].map((n) => ({ remote: n, local: n }))), "demo's 8000, 3000, 5173 and 2 more are on this Mac's localhost.");
+  // Taken here: the app, asking its own number, will not reach the server; that is said before the rest.
+  assert.equal(forwardNote("orpheus", [{ remote: 3000, local: 3000 }, { remote: 8000, local: 8001 }]), "8000 is in use on this Mac, so orpheus's 8000 is at localhost:8001.");
+  assert.equal(forwardNote("orpheus", [{ remote: 8000, why: "too many ports are open" }, { remote: 3000, local: 3001 }]), "orpheus's 8000 is not on this Mac: too many ports are open (1 more in the menu).");
+  // Each fits the bar's one line (120 characters) with a workspace name of a usual length.
+  const long = forwardNote("a-workspace-name-of-usual-length", [{ remote: 65535, local: 65534 }, { remote: 8000, why: "no free port was found near it" }]) ?? "";
+  assert.ok(long.length <= 120, long);
 });

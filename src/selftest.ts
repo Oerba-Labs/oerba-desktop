@@ -1110,7 +1110,15 @@ export async function runSelftest(h: Hooks): Promise<void> {
         return { v: 1, digest: sha256(Buffer.from(JSON.stringify(files))), files };
       };
       const builtOnly = (): string[][] => builds.filter((b) => b.at(-1) === "build");
+      // 0.13.1: the workspace's ports forwarded for its app. The browser is a recorder: a Swift build's forward opens none.
+      const relay = h.getRelay();
+      const demoFw = (n: number) => relay.list().find((f) => f.owner === "alice" && f.name === "demo" && f.remote === n);
+      const swiftOpened: string[] = [];
+      const realOpenSwift = external.open;
+      let forwardAtBuild: boolean | null = null;
       try {
+        external.open = (u) => { swiftOpened.push(u); };
+        for (const n of [3000, 4000]) { const f = demoFw(n); if (f) await relay.stop(f.id); }
         presence.swiftWatchMs = 3_600_000;   // the watch's reads are made by hand below
         simulator.run = async (file, args) => {
           ran.push([file, ...args].join(" "));
@@ -1121,6 +1129,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         };
         swiftTools.build = async (file, args, _timeoutMs, signal) => {
           builds.push([file, ...args]);
+          if (!args.includes("-list") && forwardAtBuild === null) forwardAtBuild = demoFw(3000) !== undefined;
           if (args.includes("-list")) { const j = JSON.stringify({ project: { schemes: ["Demo"] } }); return { code: 0, out: `${j}\nUserInfo={a}`, stdout: j }; }
           const dd = args[args.indexOf("-derivedDataPath") + 1]!;
           if (hold) {
@@ -1175,6 +1184,22 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("  and shows it in the panel as the workspace's Swift app", panel?.open === true && ctx?.remote === SWIFT_PORT && ctx.owner === "alice" && ctx.name === "demo" && panel.status.app === "demo · Swift", JSON.stringify({ ctx, app: panel?.status.app }));
         const r1 = await until("the outcome sent back", () => results[0]);
         check("  and sends lab ios its outcome: the digest built, and that it built", JSON.stringify(r1) === JSON.stringify({ v: 1, digest: listOf().digest, ok: true, lines: [] }), JSON.stringify(r1));
+        const fw3000 = demoFw(3000);
+        check("  and forwards the port the workspace listens on to this Mac's localhost before Xcode builds, opening no browser, said in the bar (0.13.1)",
+          !!fw3000 && forwardAtBuild === true && swiftOpened.length === 0 && (panel?.status.status ?? "").includes("demo's 3000"), JSON.stringify({ fw3000, forwardAtBuild, swiftOpened, status: panel?.status.status }));
+
+        // A port the workspace starts listening on while its app is shown is forwarded at the next read of the ports, and said.
+        presence.ports = async (owner, name) => (owner === "alice" && name === "demo" ? [3000, 4000, SWIFT_PORT] : null);
+        await presence.refresh();
+        const fw4000 = await until("the new port forwarded", () => demoFw(4000)).catch(() => undefined);
+        await until("the bar's word of it", () => ((panel?.status.status ?? "").includes("demo's 4000") ? true : null)).catch(() => undefined);
+        check("  a port the workspace begins to listen on while its app is shown is forwarded too, and said in the bar",
+          !!fw4000 && swiftOpened.length === 0 && (panel?.status.status ?? "").includes("demo's 4000"), JSON.stringify({ fw4000, status: panel?.status.status }));
+        // Stopped by the person from the menu: neither the next read of the ports nor a rebuild starts it again.
+        if (fw3000) await relay.stop(fw3000.id);
+        await presence.refresh();
+        await sleep(300);
+        check("  and one the person stopped is not started again by the next read of the ports", demoFw(3000) === undefined, JSON.stringify(relay.list()));
 
         // A save: the first read sees the new digest, the second sees it held, and the build follows, fetching the one file changed.
         bodies["Demo/App.swift"] = "import SwiftUI // saved";
@@ -1187,6 +1212,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
           && readFileSync(path.join(dir, "src", "Demo", "App.swift"), "utf8") === "import SwiftUI // saved", `${builtOnly().length - b1} ${fetched.join()}`);
         await presence.swiftTick();
         check("  and not again while nothing changes", builtOnly().length === b1 + 1);
+        check("  and the rebuild did not start again the forward the person stopped", demoFw(3000) === undefined && demoFw(4000) !== undefined, JSON.stringify(relay.list()));
         check("  with no further question (the no and the yes were the two)", consentAsks.length === c0 + 2, String(consentAsks.length - c0));
 
         // A save that does not build: said in the panel, and sent back with the project's own path alone.
@@ -1253,6 +1279,8 @@ export async function runSelftest(h: Hooks): Promise<void> {
         check("a press while the workspace serves no Swift project says so, and builds nothing", builds.length === b4 && /not serving a Swift project/.test(panel?.status.status ?? ""), panel?.status.status);
       } finally {
         consentAnswer = true;
+        external.open = realOpenSwift;
+        for (const n of [3000, 4000]) { const f = demoFw(n); if (f) await relay.stop(f.id); }
         simulator.run = realRun;
         swiftTools.build = realBuild;
         presence.swiftIo = realIo;

@@ -180,3 +180,39 @@ export function resultBody(digest: string, ok: boolean, lines: readonly string[]
   while (body.length > 60_000 && clean.length > 0) { clean.pop(); body = JSON.stringify({ v: 1, digest, ok, lines: clean }); }
   return body;
 }
+
+/** The ports a Swift build forwards to this Mac's localhost (0.13.1), so that its app in the simulator, which shares this Mac's
+    loopback, reaches the workspace's server at the number the server listens on (Orpheus's simulator build asks 127.0.0.1:8000).
+    Only the ports On-Demand said the workspace listens on, never the usual ones guessed for a workspace that has said nothing; not
+    one already forwarded for it; and, unless the person pressed Build in Dev Panel, not one this watch already tried, so that a
+    forward the person stopped from the menu stays stopped until their next press. In On-Demand's order, each once. */
+export function swiftForwardPorts(listening: readonly number[] | undefined, running: readonly number[], tried: ReadonlySet<number>, press: boolean): number[] {
+  if (!listening) return [];
+  const out: number[] = [];
+  for (const p of listening) {
+    if (p === SWIFT_PORT || running.includes(p) || out.includes(p) || (!press && tried.has(p))) continue;
+    out.push(p);
+  }
+  return out;
+}
+
+export type ForwardOutcome = { remote: number; local: number } | { remote: number; why: string };
+
+const numbers = (ns: readonly number[]): string => (ns.length <= 4 ? ns.slice(0, -1).join(", ") + (ns.length > 1 ? " and " : "") + String(ns.at(-1)) : `${ns.slice(0, 3).join(", ")} and ${ns.length - 3} more`);
+
+/** What the bar says of the forwards a Swift build has just started, in one line: first one that had to take another number here
+    (the app, asking its own, will not reach it) or could not start, since that is what the person must act on; else the numbers
+    now on this Mac's localhost. Null with nothing new to say. */
+export function forwardNote(name: string, out: readonly ForwardOutcome[]): string | null {
+  if (out.length === 0) return null;
+  const odd = out.filter((o) => "why" in o || o.local !== o.remote);
+  if (odd.length > 0) {
+    const o = odd[0]!;
+    const more = odd.length > 1 ? ` (${odd.length - 1} more in the menu)` : "";
+    return "why" in o
+      ? `${name}'s ${o.remote} is not on this Mac: ${o.why}${more}.`
+      : `${o.remote} is in use on this Mac, so ${name}'s ${o.remote} is at localhost:${o.local}${more}.`;
+  }
+  const ns = out.map((o) => o.remote);
+  return `${name}'s ${numbers(ns)} ${ns.length === 1 ? "is" : "are"} on this Mac's localhost.`;
+}
