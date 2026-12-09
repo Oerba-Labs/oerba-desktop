@@ -4,7 +4,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import { createHash } from "node:crypto";
-import { AGENT, authorizationUpstream, cleanPath, cookieDeletes, cookieUpstream, setCookieDown, fetchSiteAllowed, forwardedHeader, hostAllowed, loopbackUpstream, neverSent, ONDEMAND, onDemandBearer, originAllowed, responseHeaders, rewriteLocation, upstreamHeaders, upstreamName, vet } from "../src/relay/rules";
+import { AGENT, authorizationUpstream, cleanPath, cookieDeletes, cookieUpstream, setCookieDown, fetchSiteAllowed, forwardedHeader, hostAllowed, loopbackUpstream, neverSent, ONDEMAND, originAllowed, responseHeaders, rewriteLocation, upstreamHeaders, upstreamName, vet } from "../src/relay/rules";
 import { COMMON_PORTS, RelayManager } from "../src/relay/manager";
 import { approvedOpen, localAddress, NOTIFY_PORTS, WEB_PORTS } from "../src/policy/browser";
 import { buildMenu, labelsOf } from "../src/present/menu";
@@ -105,20 +105,23 @@ test("a request target must be origin-form", () => {
 // The shape of an On-Demand key, made up: ten letters or digits, a hyphen, twenty-two.
 const KEY = "Ab3dE6gH9j-Kl2nOp5rSt8vWx1zA4cDe7";
 
-test("only the app's own bearer goes on: never an On-Demand key, read as On-Demand reads it and a little wider, and never a scheme a browser sends by itself", () => {
-  for (const v of [`Bearer ${KEY}`, `bearer ${KEY}`, `BEARER   ${KEY}  `, `Bearer\t${KEY}`, `Bearer ${KEY}\u0085`]) assert.equal(onDemandBearer(v), true, JSON.stringify(v));
+test("only the app's own bearer goes on, held to one shape: never an On-Demand key however it is spaced, and never a scheme a browser sends by itself", () => {
   for (const v of [
-    "Bearer t", "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl", `Basic ${KEY}`, `Token ${KEY}`, `Bearer ${KEY}x`, `Bearer x${KEY}`,
-    `Bearer ${KEY.replace("-", "_")}`, "Bearer Ab3dE6gH9-Kl2nOp5rSt8vWx1zA4cDe7", `Bearer ${KEY} extra`, `Bearer${KEY}`, "",
-  ]) assert.equal(onDemandBearer(v), false, JSON.stringify(v));
-  const head = (authorization: string | string[]) => upstreamHeaders({ host: "localhost:8081", authorization }, "8081--main--demo--alice.ondemand.oerba.dev")["authorization"];
+    "Bearer t", "bearer t", "BEARER t", "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl", "Bearer app.token-of_its.own~+/==",
+    `Bearer ${KEY}x`, `Bearer x${KEY}`, `Bearer ${KEY.replace("-", "_")}`, "Bearer Ab3dE6gH9-Kl2nOp5rSt8vWx1zA4cDe7",
+  ]) assert.equal(authorizationUpstream(v), v, `${JSON.stringify(v)}: the app's own, unchanged`);
+  for (const v of [
+    // the person's On-Demand key, plainly or behind any space On-Demand would trim (Node hands a no-break space here as two bytes)
+    `Bearer ${KEY}`, `bearer ${KEY}`, `BEARER   ${KEY}  `, `Bearer\t${KEY}`, `Bearer ${KEY}\u0085`, `Bearer Â ${KEY}`, `Bearer ${KEY}Â `,
+    // a browser's own schemes, and what is not a bearer of one plain token
+    "Basic dXNlcjpwYXNz", "Digest username=\"a\"", "Negotiate YIIB", "NTLM TlRMTVNT", `Token ${KEY}`, "Bearer", "Bearert", `Bearer${KEY}`, "",
+    "bearer\tt", "Bearer  t", "Bearer t extra", "Bearer été", `Bearer ${KEY} extra`,
+  ]) assert.equal(authorizationUpstream(v), null, JSON.stringify(v));
+  assert.equal(authorizationUpstream(["Bearer a", "Bearer b"]), null, "two at once, which Node never hands over");
+  const head = (authorization: string) => upstreamHeaders({ host: "localhost:8081", authorization }, "8081--main--demo--alice.ondemand.oerba.dev")["authorization"];
   assert.equal(head("Bearer app.token-of_its.own"), "Bearer app.token-of_its.own", "the app's own bearer goes on unchanged");
-  assert.equal(head("bearer\tt"), "bearer\tt");
-  for (const v of ["Basic dXNlcjpwYXNz", "Digest username=\"a\"", "Negotiate YIIB", "NTLM TlRMTVNT", "Token t", "Bearer", "Bearert", ""]) assert.equal(head(v), undefined, `${v}: a browser's own, or not a bearer`);
   assert.equal(head(`Bearer ${KEY}`), undefined, "the person's On-Demand key never does");
-  assert.equal(head(`bearer   ${KEY} `), undefined);
-  assert.equal(head(["Bearer a", "Bearer b"]), undefined, "nor two at once");
-  assert.equal(authorizationUpstream("Bearer x"), "Bearer x");
+  assert.equal(head("Basic dXNlcjpwYXNz"), undefined);
 });
 
 test("what is never sent upstream, and the token parameters cut from the address", () => {
@@ -132,7 +135,7 @@ test("what is never sent upstream, and the token parameters cut from the address
   assert.equal(sent["host"], "8081--main--demo--alice.ondemand.oerba.dev");
   assert.equal(sent["forwarded"], 'proto=http;host="localhost:8081"', "the relay's own Forwarded, never the client's");
   for (const n of ["Origin", "Proxy-Authorization", "Sec-Fetch-Mode", "X-Forwarded-Host", "Forwarded", "On-Demand-Session-Token", "Tailscale-User-Login", "Transfer-Encoding"]) assert.equal(neverSent(n), true, n);
-  assert.equal(neverSent("Authorization"), false, "the app's own, judged by onDemandBearer");
+  assert.equal(neverSent("Authorization"), false, "the app's own, judged by authorizationUpstream");
   assert.equal(cleanPath("/a?x=1&access_token=s&ondemand_session_token=t&y=2"), "/a?x=1&y=2");
   assert.equal(cleanPath("/a?ACCESS_TOKEN=s"), "/a");
   assert.equal(cleanPath("/a?%61ccess_token=s&k=v"), "/a?k=v");

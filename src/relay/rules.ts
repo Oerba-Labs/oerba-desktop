@@ -139,22 +139,21 @@ export function cookieDeletes(line: string, now = Date.now()): boolean {
     Default alphabet of digits and letters). */
 const ONDEMAND_KEY = /^[0-9A-Za-z]{10}-[0-9A-Za-z]{22}(?![\s\S])/;
 
-/** Whether an `Authorization` header carries an On-Demand key as its bearer. On-Demand reads `Bearer <key>` as the request naming
-    its own credential (httpmw/apikey.go bearerToken: the scheme in any case, the rest trimmed), and on a workspace app's name
-    takes every other bearer for the app's own and passes it to the app. A forward never carries the person's On-Demand
-    credential, so it drops this one. It is read a little more widely than On-Demand reads it (any whitespace after the scheme
-    and around the key), so that whatever On-Demand would take for a key is dropped. */
-export function onDemandBearer(value: string): boolean {
-  const m = /^bearer[\s\u0085]+([\s\S]*)/i.exec(value);
-  return m !== null && ONDEMAND_KEY.test(m[1]!.replace(/^[\s\u0085]+|[\s\u0085]+$/g, ""));
-}
+/** `Bearer`, in any case, one space, and a token of printable ASCII with no space in it (RFC 6750's b64token is a subset). */
+const APP_BEARER = /^bearer ([\x21-\x7e]+)(?![\s\S])/i;
 
-/** The `Authorization` header that goes upstream, or null. Only a bearer, the workspace app's own (`Bearer <its token>`, as a
-    mobile app in the Simulator or a page's script signs its requests to its API), since a browser never adds one by itself; so
-    not Basic, Digest, Negotiate or NTLM, which a browser sends by itself from credentials it holds for `localhost:<n>`, and which
-    may be another local program's from the same number; not the person's On-Demand key (`onDemandBearer`); and never two. */
+/** The `Authorization` header that goes upstream, or null. Only the workspace app's own bearer, `Bearer <its token>` exactly as
+    `APP_BEARER` holds it, as a mobile app in the Simulator or a page's script signs its requests to its API; a browser never adds
+    one by itself. So never Basic, Digest, Negotiate or NTLM, which a browser sends by itself from credentials it holds for
+    `localhost:<n>`, and which may be another local program's from the same number. And never a token of an On-Demand key's shape,
+    which On-Demand reads as the person's own credential (httpmw/apikey.go bearerToken and IsAPIKeyShaped): a forward never carries
+    one. The value is held to a shape rather than read the way On-Demand reads it, since On-Demand trims Unicode spaces from what
+    Node hands here as single bytes (a key behind a no-break space would be read differently on each side); a token with no space
+    at all is read alike by both. Node keeps only the first of two `Authorization` headers, so this sees one. */
 export function authorizationUpstream(v: string | string[]): string | null {
-  if (Array.isArray(v) || !/^bearer[\s\u0085]/i.test(v) || onDemandBearer(v)) return null;
+  if (typeof v !== "string") return null;
+  const m = APP_BEARER.exec(v);
+  if (m === null || ONDEMAND_KEY.test(m[1]!)) return null;
   return v;
 }
 
