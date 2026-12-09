@@ -12,7 +12,7 @@ export interface Started { owner: string; name: string; status: string }
 
 /** The ports the menu offers for a workspace: the ones a dev server usually has (web servers, Metro, Expo). */
 export const COMMON_PORTS: readonly number[] = [3000, 5173, 8000, 8080, 8081, 19000, 19006];   // web ports first, then Metro's and Expo's (policy/browser.ts)
-const MAX_FORWARDS = 16;
+export const MAX_FORWARDS = 16;
 
 export const forwardId = (owner: string, name: string, remote: number): string => `${owner.toLowerCase()}/${name.toLowerCase()}:${remote}`;
 

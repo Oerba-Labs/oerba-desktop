@@ -1100,6 +1100,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
       const results: Record<string, unknown>[] = [];
       let fail = false;
       let serving = true;
+      let badFile = false;
       // While `hold` is set, a build (not -list) waits for it, and `building` says one is waiting: a rebuild caught under way.
       let hold: Promise<void> | null = null;
       let building = false;
@@ -1149,7 +1150,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
             return { v: 1, project: "Demo.xcodeproj", scheme: null, files: l.files.length, bytes: l.files.reduce((n, f) => n + f.size, 0), digest: l.digest };
           },
           list: async () => (serving ? listOf() : null),
-          file: async (_o, _n, f) => { fetched.push(f.path); return Buffer.from(bodies[f.path] ?? ""); },
+          file: async (_o, _n, f) => { fetched.push(f.path); return Buffer.from(badFile ? "not the list's" : bodies[f.path] ?? ""); },
           result: async (_o, _n, body) => { results.push(JSON.parse(body) as Record<string, unknown>); return true; },
         };
         if (panel) panel.server = { running: null, alive: false, start: async () => ({ why: "a stand-in starts nothing" }), stop: async () => undefined };
@@ -1251,6 +1252,8 @@ export async function runSelftest(h: Hooks): Promise<void> {
 
         // Forget pressed while a rebuild builds: the yes is taken back, so nothing is installed or launched after it; the app
         // launched before is quit, the panel closed, and no save is built after.
+        // And a forward the person starts from the menu meanwhile (as Open on localhost does), which Forget leaves (0.13.1).
+        await relay.start("alice", "demo", 3000);
         hold = new Promise<void>((r) => { release = r; });
         bodies["Demo/App.swift"] = "import SwiftUI // forgotten";
         await presence.swiftTick();
@@ -1271,6 +1274,17 @@ export async function runSelftest(h: Hooks): Promise<void> {
         await presence.swiftTick();
         await presence.swiftTick();
         check("  and ends the watch: a save after it builds nothing", builds.length === b3, String(builds.length - b3));
+        check("  and stops the forwards the build started under the yes, leaving the one the person started from the menu (0.13.1)",
+          demoFw(4000) === undefined && demoFw(3000) !== undefined, JSON.stringify(relay.list()));
+
+        // A press whose copy fails before the build reaches its forwards: a read of the ports meanwhile forwards nothing (0.13.1).
+        badFile = true;
+        await presence.buildSwift("alice", "demo");
+        badFile = false;
+        await presence.refresh();
+        await sleep(300);
+        check("a press that stopped before its forwards (a copy that failed) leaves a read of the ports forwarding nothing",
+          demoFw(4000) === undefined && /could not be fetched|changed while it was copied/.test(panel?.status.status ?? ""), JSON.stringify({ fw: relay.list(), status: panel?.status.status }));
 
         // A workspace that stopped serving: the press says so, and builds nothing.
         serving = false;

@@ -10,6 +10,7 @@
 import { createHash } from "node:crypto";
 import { upstreamName } from "../relay/rules";
 import { SWIFT_PORT } from "../sim/decide";
+import { COMMON_PORTS } from "../relay/manager";
 
 /** The contract's limits: files, each file's bytes, all of them, and the list's files part, whose body carries a few bytes more
     around it; a path's UTF-8 bytes (768: a Mac holds a whole path to 1,024, PATH_MAX, and the copy's own folder and the name a
@@ -181,19 +182,30 @@ export function resultBody(digest: string, ok: boolean, lines: readonly string[]
   return body;
 }
 
+/** At most this many of a workspace's forwards are started by a Swift build by itself (0.13.1): a workspace listening on many
+    ports cannot take the relay's every place. */
+export const SWIFT_FORWARDS = 6;
+/** And never the relay's last few places, which stay the person's, for the menu's Open on localhost. */
+export const FORWARD_HEADROOM = 4;
+
 /** The ports a Swift build forwards to this Mac's localhost (0.13.1), so that its app in the simulator, which shares this Mac's
     loopback, reaches the workspace's server at the number the server listens on (Orpheus's simulator build asks 127.0.0.1:8000).
     Only the ports On-Demand said the workspace listens on, never the usual ones guessed for a workspace that has said nothing; not
     one already forwarded for it; and, unless the person pressed Build in Dev Panel, not one this watch already tried, so that a
-    forward the person stopped from the menu stays stopped until their next press. In On-Demand's order, each once. */
-export function swiftForwardPorts(listening: readonly number[] | undefined, running: readonly number[], tried: ReadonlySet<number>, press: boolean): number[] {
-  if (!listening) return [];
-  const out: number[] = [];
+    forward the person stopped from the menu stays stopped until their next press. A dev server's usual ports first (3000, 5173,
+    8000, 8080, Metro's and Expo's), then the rest in On-Demand's order, each once, as many as `room` allows; `left` counts those
+    that did not fit, which are not tried, so that a later read forwards them once a place is free. */
+export function swiftForwardPorts(listening: readonly number[] | undefined, running: readonly number[], tried: ReadonlySet<number>, press: boolean, room: number): { start: number[]; left: number } {
+  if (!listening) return { start: [], left: 0 };
+  const want: number[] = [];
   for (const p of listening) {
-    if (p === SWIFT_PORT || running.includes(p) || out.includes(p) || (!press && tried.has(p))) continue;
-    out.push(p);
+    if (p === SWIFT_PORT || running.includes(p) || want.includes(p) || (!press && tried.has(p))) continue;
+    want.push(p);
   }
-  return out;
+  const usual = (p: number): number => { const i = COMMON_PORTS.indexOf(p); return i < 0 ? COMMON_PORTS.length : i; };
+  const ordered = want.map((p, i) => ({ p, i })).sort((a, b) => usual(a.p) - usual(b.p) || a.i - b.i).map((x) => x.p);
+  const n = Math.max(0, Math.min(room, ordered.length));
+  return { start: ordered.slice(0, n), left: ordered.length - n };
 }
 
 export type ForwardOutcome = { remote: number; local: number } | { remote: number; why: string };
@@ -202,9 +214,8 @@ const numbers = (ns: readonly number[]): string => (ns.length <= 4 ? ns.slice(0,
 
 /** What the bar says of the forwards a Swift build has just started, in one line: first one that had to take another number here
     (the app, asking its own, will not reach it) or could not start, since that is what the person must act on; else the numbers
-    now on this Mac's localhost. Null with nothing new to say. */
-export function forwardNote(name: string, out: readonly ForwardOutcome[]): string | null {
-  if (out.length === 0) return null;
+    now on this Mac's localhost, and how many more ports the build left to the menu (`left`). Null with nothing new to say. */
+export function forwardNote(name: string, out: readonly ForwardOutcome[], left = 0): string | null {
   const odd = out.filter((o) => "why" in o || o.local !== o.remote);
   if (odd.length > 0) {
     const o = odd[0]!;
@@ -213,6 +224,8 @@ export function forwardNote(name: string, out: readonly ForwardOutcome[]): strin
       ? `${name}'s ${o.remote} is not on this Mac: ${o.why}${more}.`
       : `${o.remote} is in use on this Mac, so ${name}'s ${o.remote} is at localhost:${o.local}${more}.`;
   }
+  const rest = left > 0 ? `${left} more ${left === 1 ? "is" : "are"} in the menu` : "";
+  if (out.length === 0) return left > 0 ? `${name}'s ${left === 1 ? "port is" : `${left} ports are`} not forwarded while so many are open: Open on localhost is in the menu.` : null;
   const ns = out.map((o) => o.remote);
-  return `${name}'s ${numbers(ns)} ${ns.length === 1 ? "is" : "are"} on this Mac's localhost.`;
+  return `${name}'s ${numbers(ns)} ${ns.length === 1 ? "is" : "are"} on this Mac's localhost${rest ? `; ${rest}` : ""}.`;
 }

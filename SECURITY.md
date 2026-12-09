@@ -238,18 +238,27 @@ only wires them in.
     relay refuses anyway), to this Mac's loopback at the same number where it is free, so that the app in the simulator, which
     shares this Mac's loopback, reaches the workspace's server at the number it asks (Orpheus's simulator build asks
     `127.0.0.1:8000`). A port the workspace begins to listen on while the panel shows its Swift app is forwarded at the next read of
-    the ports. The bar says which, and first any that had to take another number here, which the app asking its own will not reach.
-    Each is an ordinary forward of the relay (above), with its checks, listed under the workspace in the menu and stopped there or
-    when the workspace stops, but opened quietly: no browser, as the menu's press opens for a web port. One the person stops is not
-    started again by a rebuild or a read of the ports, only by their next press; at most 16 forwards run at once. They are started
-    only under the build's yes, which is why the press may start them unasked: the yes already runs the workspace's code on this
-    Mac as the person, and every program on this Mac already reaches the workspace's ports as the person (the relay's *What it does
-    not guard against*). What a forward adds is a page in a browser at `localhost:<n>`, under the relay's rules, for ports the
-    person did not choose one by one. Forget does not stop them, as it stops no forward from the menu: a forward runs none of the
-    workspace's code here.
+    the ports (every 20 seconds with Oerba's window shown, every minute without), but only once a build under that watch has
+    reached its forwarding step, and not while a press runs. Once the app is shown, the bar says which, and first any that had to
+    take another number here, which the app asking its own will not reach; the menu lists them either way. Each is an ordinary
+    forward of the relay (above), with its checks, listed under the workspace in the menu and stopped there or when the workspace
+    stops, but opened quietly: no browser, as the menu's press opens for a web port. One the person stops is not started again by
+    a rebuild or a read of the ports, only by their next press. A workspace listening on many ports gets at most six forwarded by
+    the build, a dev server's usual ports first (3000, 5173, 8000, 8080, Metro's and Expo's), and never the relay's last four of
+    its sixteen places, which stay for the menu; the rest are left to the menu, and forwarded at a later read once a place is free.
+    They are started only under the build's yes, asked again before each port, which is why the press may start them unasked: the
+    yes already runs the workspace's code on this Mac as the person, and every program on this Mac already reaches the workspace's
+    ports as the person (the relay's *What it does not guard against*). What a forward adds is a page in a browser at
+    `localhost:<n>`, under the relay's rules, and a number on this Mac's loopback held for the workspace: a local tool started
+    later finds that number taken, and a client already set to it reaches the workspace's server, with whatever it sends but the
+    headers the relay strips. A number in use here is never taken (the forward moves to the next), and the workspace chooses which
+    numbers it listens on; a build script under the same yes could hold any number itself. So Forget, which takes the yes back,
+    stops the forwards the build started (one finishing its start after Forget is stopped at once), and leaves those the person
+    started from the menu.
   - *The Swift port is no dev server.* It is kept out of every list a forward or a page is chosen from, and the relay refuses a
     forward of it, as the asking port's: a forward would hand the project's files to any page on this Mac.
-  - *Forget* stops a press under way (above), quits each Swift app this app launched (`simctl terminate <udid> <bundle id>`), as it
+  - *Forget* stops a press under way (above), stops the forwards the build started (0.13.1, above), quits each Swift app this app
+    launched (`simctl terminate <udid> <bundle id>`), as it
     quits Expo Go, and ends the watch; the next press asks again. The apps launched are kept in `<the app's data>/swift/
     launched.json` too, so that Forget quits one launched before Oerba last started. Closing the panel stops a build, but leaves
     an app already launched running in its simulator, as it leaves Expo Go: the yes is still held, and Forget is what takes it back.

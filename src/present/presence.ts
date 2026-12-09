@@ -10,14 +10,14 @@ import { homedir } from "node:os";
 import { readWho } from "../setup/who";
 import { buildMenu, labelsOf, type Action, type MenuItem } from "./menu";
 import { getBytes, getJsonObject, postJson, type PresentFetch } from "./fetch";
-import { forwardNote, MAX_LIST_BYTES, parseList, parseSummary, resultBody, swiftForwardPorts, swiftUrl, type ForwardOutcome, type SwiftFile } from "./swift";
+import { FORWARD_HEADROOM, forwardNote, MAX_LIST_BYTES, parseList, parseSummary, resultBody, SWIFT_FORWARDS, swiftForwardPorts, swiftUrl, type ForwardOutcome, type SwiftFile } from "./swift";
 import { answerBody, AskMemory, askUrl, ASK_PORT, MAX_ASK_BYTES, parseAsk, type Answer, type Ask } from "./ask";
 import { badgeText, decide, freshMemory, Limiter, type Item, type Memory } from "./notify";
 import { approvedOpen, localAddress, WEB_PORTS } from "../policy/browser";
 import { workspaceRoute } from "./routes";
 import { clean } from "./text";
 import { parseNow, roomStopped, type NowModel, type Workspace } from "./now";
-import type { RelayManager } from "../relay/manager";
+import { MAX_FORWARDS, type ForwardInfo, type RelayManager } from "../relay/manager";
 import { describe, expoHint, METRO_PORTS, pickerGroups, runtimeLabel, SWIFT_PORT } from "../sim/decide";
 import { buildAndRun, copyFiles, quitSwiftApps, readSmall, swiftFolder, swiftTools, type Built } from "../sim/swiftbuild";
 import { listDevices, OnePress, openInSimulator, quitExpoGo, readyDevice, simulator } from "../sim/run";
@@ -187,11 +187,15 @@ export class Presence {
   private readonly launched = new Map<string, { udid: string; bundleId: string }>();
   private launchedWrite: Promise<void> = Promise.resolve();
   /** The workspace whose Swift app the panel is building or showing, watched for a save: the digest last built (or tried), the one
-      last read, how many times a rebuild of the save now waiting (`missedFor`) could not read or copy the project, and the ports
-      already forwarded for it (0.13.1), which a rebuild or a port read does not start again once the person has stopped one. */
-  private swiftWatch: { owner: string; name: string; tried: string; last: string; misses: number; missedFor: string; forwarded: Set<number>; timer: ReturnType<typeof setTimeout> | null } | null = null;
+      last read, how many times a rebuild of the save now waiting (`missedFor`) could not read or copy the project, the ports
+      already forwarded for it (0.13.1), which a rebuild or a port read does not start again once the person has stopped one, and
+      whether a build under it has reached its own forwarding step, before which a read of the ports forwards nothing. */
+  private swiftWatch: { owner: string; name: string; tried: string; last: string; misses: number; missedFor: string; forwarded: Set<number>; reached: boolean; timer: ReturnType<typeof setTimeout> | null } | null = null;
   /** The Swift build's forwards are started one batch at a time: a press and a port read never race for the same port. */
   private swiftForwarding: Promise<unknown> = Promise.resolve();
+  /** The forwards a Swift build started, which Forget stops with the yes they were started under; by the relay's own record of
+      each, so that one the person stopped and then started again from the menu is theirs, and stays. */
+  private readonly swiftForwardInfos = new Set<ForwardInfo>();
   /** How often the watch reads the project's digest; the self-test calls swiftTick itself. */
   swiftWatchMs = 2000;
   /** How a workspace's Swift project is read and its builds' outcomes sent: at its Swift port's own door, as the person, by Deps'
@@ -973,7 +977,7 @@ export class Presence {
       if (ready.kind !== "ready") { tell(`${describe({ kind: ready.kind }).title}.`); return; }
       const seen = { udid: ready.device.udid, name: clean(ready.device.name, 60) || "iPhone" };
       // The workspace's ports on this Mac's localhost before its app runs, so that the app's first request finds its server (0.13.1).
-      const forwarded = await this.startSwiftForwards(owner, name, !quiet);
+      const forwarded = await this.startSwiftForwards(owner, name, { press: !quiet, build: true });
       if (!wanted()) { untried(); return; }
       panel.loading(clean(`Building ${name} for ${seen.name}…`, 120), seen.name, !quiet);
       const built = await buildAndRun(simulator.run, swiftTools.build, { dir, project: summary.project, scheme: summary.scheme, udid: seen.udid, home: homedir(), go: { start: quiet ? wanted : mayRun, keep: mayRun, install: wanted } })
@@ -1043,34 +1047,58 @@ export class Presence {
 
   /** Forwards the ports a watched workspace listens on to this Mac's localhost for its Swift app (swiftForwardPorts), quietly: no
       browser is opened, as the menu's press opens one for a web port, and nothing is notified. Each is an ordinary forward, listed
-      under the workspace in the menu and stopped from there, or when the workspace stops. Only under the build's yes, which already
-      runs the workspace's code on this Mac as the person: a forward reaches nothing further. What the bar says of them, or null. */
-  private startSwiftForwards(owner: string, name: string, press: boolean): Promise<string | null> {
+      under the workspace in the menu and stopped from there, or when the workspace stops, or by Forget. Only under the build's yes,
+      which already runs the workspace's code on this Mac as the person, and asked again before each port: one that finished starting
+      after Forget is stopped at once. A read of the ports (not `build`) forwards nothing until a build under this watch has reached
+      this step. At most SWIFT_FORWARDS of the workspace's, never the relay's last FORWARD_HEADROOM places. What the bar says, or null. */
+  private startSwiftForwards(owner: string, name: string, o: { press: boolean; build: boolean; still?: () => boolean }): Promise<string | null> {
     const run = this.swiftForwarding.then(async (): Promise<string | null> => {
       const w = this.swiftWatch;
-      if (!w || wsKey(w.owner, w.name) !== wsKey(owner, name) || !this.d.memory.isAllowed(owner, name)) return null;
-      const running = this.d.relay.list().filter((f) => wsKey(f.owner, f.name) === wsKey(owner, name)).map((f) => f.remote);
+      const forgets = this.forgets;
+      const yes = (): boolean => this.forgets === forgets && this.d.memory.isAllowed(owner, name);
+      const ok = (): boolean => yes() && this.swiftWatch === w && (o.still?.() ?? true);
+      if (!w || wsKey(w.owner, w.name) !== wsKey(owner, name) || !ok()) return null;
+      if (o.build) w.reached = true;
+      if (!w.reached) return null;
+      const all = this.d.relay.list();
+      for (const info of [...this.swiftForwardInfos]) if (!all.includes(info)) this.swiftForwardInfos.delete(info);
+      const mine = all.filter((f) => wsKey(f.owner, f.name) === wsKey(owner, name)).map((f) => f.remote);
+      const room = Math.min(SWIFT_FORWARDS - mine.length, MAX_FORWARDS - FORWARD_HEADROOM - all.length);
+      const { start, left } = swiftForwardPorts(this.listening.get(wsKey(owner, name)), mine, w.forwarded, o.press, room);
       const out: ForwardOutcome[] = [];
-      for (const p of swiftForwardPorts(this.listening.get(wsKey(owner, name)), running, w.forwarded, press)) {
+      for (const p of start) {
+        if (!ok()) break;
         w.forwarded.add(p);
         const r = await this.d.relay.tryStart(owner, name, p);
-        if ("why" in r) out.push({ remote: p, why: r.why });
-        else if (r.fresh) out.push({ remote: p, local: r.info.local });
+        if ("why" in r) { out.push({ remote: p, why: r.why }); continue; }
+        if (!r.fresh) continue;
+        if (!yes()) { await this.d.relay.stop(r.info.id); break; }
+        this.swiftForwardInfos.add(r.info);
+        out.push({ remote: p, local: r.info.local });
       }
       if (out.length > 0) this.render();
-      return forwardNote(name, out);
+      return forwardNote(name, out, o.press ? left : 0);
     });
     this.swiftForwarding = run.catch(() => undefined);
     return run;
   }
 
   /** After each read of the ports: a port newly listened on while the panel shows the watched workspace's Swift app is forwarded,
-      and said in its bar. */
+      and said in its bar; not while a press runs, which says what it is doing there and forwards its own. */
   private async swiftPortsRead(): Promise<void> {
     const w = this.swiftWatch;
-    if (!w || !this.swiftShowing(w.owner, w.name, true)) return;
-    const note = await this.startSwiftForwards(w.owner, w.name, false);
-    if (note !== null && this.swiftWatch === w && this.swiftShowing(w.owner, w.name, true)) this.d.panel?.say(clean(note, 200));
+    const showing = (): boolean => w !== null && this.swiftWatch === w && !this.simPress.running && this.swiftShowing(w.owner, w.name, true);
+    if (!w || !w.reached || !showing()) return;
+    const note = await this.startSwiftForwards(w.owner, w.name, { press: false, build: false, still: showing });
+    if (note !== null && showing()) this.d.panel?.say(clean(note, 200));
+  }
+
+  /** Forget's part: the forwards a Swift build started, once any batch under way has finished, each still running stopped. */
+  private async stopSwiftForwards(): Promise<void> {
+    await this.swiftForwarding;
+    const live = this.d.relay.list();
+    for (const info of [...this.swiftForwardInfos]) if (live.includes(info)) await this.d.relay.stop(info.id).catch(() => undefined);
+    this.swiftForwardInfos.clear();
   }
 
   /** Whether the panel shows a workspace's Swift app, or nothing yet, open in its room on the iOS tab with Oerba's page there: what
@@ -1091,7 +1119,7 @@ export class Presence {
     const w = this.swiftWatch;
     if (w && wsKey(w.owner, w.name) === wsKey(owner, name)) { w.tried = digest; w.last = digest; return; }
     this.stopSwiftWatch();
-    const next = { owner, name, tried: digest, last: digest, misses: 0, missedFor: digest, forwarded: new Set<number>(), timer: null as ReturnType<typeof setTimeout> | null };
+    const next = { owner, name, tried: digest, last: digest, misses: 0, missedFor: digest, forwarded: new Set<number>(), reached: false, timer: null as ReturnType<typeof setTimeout> | null };
     this.swiftWatch = next;
     this.scheduleSwiftTick(next);
   }
@@ -1163,6 +1191,8 @@ export class Presence {
         if (done.ran) break;
       }
     } catch { /* the yes is let go whatever the stop met; the notice below still comes */ }
+    // The forwards a Swift build started under the yes (0.13.1) go with it; those the person started from the menu stay.
+    await this.stopSwiftForwards().catch(() => undefined);
     this.render();
     if (!written) {
       const item = { title: "Could not forget for good", body: "This app's devices.json could not be written: each workspace is asked again until it quits, and allowed again after.", route: "#/" };
