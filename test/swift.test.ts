@@ -161,7 +161,7 @@ test("the build runs fixed words with the project's scheme, finds the app in its
     const ok = await buildAndRun(run, build, { dir, project: "Demo.xcodeproj", scheme: null, udid: UDID, home: "/Users/someone" });
     assert.deepEqual(ok, { ok: true, app: path.join(dir, "dd", "Build", "Products", "Debug-iphonesimulator", "Demo.app"), bundleId: "dev.example.demo" });
     const words = ran.find((a) => a.includes("build"))!;
-    assert.deepEqual(words, ["/usr/bin/xcrun", "xcodebuild", "-project", path.join(dir, "src", "Demo.xcodeproj"), "-scheme", "Demo", "-destination", `id=${UDID}`, "-derivedDataPath", path.join(dir, "dd"), "-configuration", "Debug", "-quiet", "CODE_SIGNING_ALLOWED=NO", "build"]);
+    assert.deepEqual(words, ["/usr/bin/xcrun", "xcodebuild", "-project", path.join(dir, "src", "Demo.xcodeproj"), "-scheme", "Demo", "-destination", `id=${UDID}`, "-derivedDataPath", path.join(dir, "dd"), "-configuration", "Debug", "-quiet", "CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=-", "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER=", "PROVISIONING_PROFILE=", "build"]);
     assert.ok(!ran.flat().some((w) => /skip(Macro|PackagePlugin)Validation/.test(w)), "Xcode's own checks of macros and plugins are kept");
     assert.deepEqual(calls.slice(-2), [`/usr/bin/xcrun simctl install ${UDID} ${ok.ok ? ok.app : ""}`, `/usr/bin/xcrun simctl launch --terminate-running-process ${UDID} dev.example.demo`]);
     // Several schemes and none named: refused with the names; the project's own name is taken.

@@ -1178,8 +1178,8 @@ export async function runSelftest(h: Hooks): Promise<void> {
           fetched.slice().sort().join() === Object.keys(bodies).sort().join() && dir.endsWith(path.join("swift", "alice--demo")) && dir.includes("oerba-selftest-")
           && readFileSync(path.join(dir, "src", "Demo", "App.swift"), "utf8") === "import SwiftUI" && (statSync(path.join(dir, "src", "scripts", "phase.sh")).mode & 0o100) !== 0,
           `${fetched.join()} ${dir}`);
-        check("  and builds it with fixed words: the copy's project, its one scheme, the iPhone by its UDID, its own DerivedData, no signing",
-          JSON.stringify(words) === JSON.stringify(["/usr/bin/xcrun", "xcodebuild", "-project", path.join(dir, "src", "Demo.xcodeproj"), "-scheme", "Demo", "-destination", `id=${SIM}`, "-derivedDataPath", dd, "-configuration", "Debug", "-quiet", "CODE_SIGNING_ALLOWED=NO", "build"]),
+        check("  and builds it with fixed words: the copy's project, its one scheme, the iPhone by its UDID, its own DerivedData, signed to run locally",
+          JSON.stringify(words) === JSON.stringify(["/usr/bin/xcrun", "xcodebuild", "-project", path.join(dir, "src", "Demo.xcodeproj"), "-scheme", "Demo", "-destination", `id=${SIM}`, "-derivedDataPath", dd, "-configuration", "Debug", "-quiet", "CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=-", "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER=", "PROVISIONING_PROFILE=", "build"]),
           JSON.stringify(words));
         const app = path.join(dd, "Build", "Products", "Debug-iphonesimulator", "Demo.app");
         check("  then installs and launches the app it built on that iPhone", ran.includes(`/usr/bin/xcrun simctl install ${SIM} ${app}`) && ran.includes(`/usr/bin/xcrun simctl launch --terminate-running-process ${SIM} dev.example.demo`), ran.join(" | "));

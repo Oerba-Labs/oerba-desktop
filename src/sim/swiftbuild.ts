@@ -11,7 +11,7 @@
 
    THE BUILD. `xcodebuild` by `xcrun`, a fixed program with fixed words: the project's `-project` or `-workspace` (a path inside the
    copy), its scheme (`lab ios --scheme`'s, else the one the project has, asked of `xcodebuild -list`), the panel's simulator by its
-   UDID, the copy's own DerivedData, Debug, `-quiet`, and `CODE_SIGNING_ALLOWED=NO`, a simulator build needing no signing; no shell.
+   UDID, the copy's own DerivedData, Debug, `-quiet`, and signed to run locally (`SIGN_LOCALLY`, below); no shell.
    The project's own build phases, package plugins and macros run as the person, as anything built on this Mac does: that is the
    once-per-workspace question's (presence.ts). Xcode's own checks of plugins and macros are not skipped. Then the built app, found
    in the copy's DerivedData alone, is installed in that simulator and launched (`simctl install`, `simctl launch
@@ -34,6 +34,15 @@ const LIST_MS = 10 * 60_000;
 const BUILD_MS = 20 * 60_000;
 const INSTALL_MS = 120_000;
 const QUICK = 30_000;
+/** Signed to run locally (0.13.3), as Xcode's own Run signs a simulator build: ad hoc (`-`, which uses no certificate or key of
+    the Mac's and asks the keychain for nothing), by hand so that no team's provisioning profile is looked for, with no team and
+    no profile named. Xcode then embeds the app's simulated entitlements, its application-identifier at least. Without them the
+    simulator's keychain refuses the app every item (-34018). Unsigned, as `CODE_SIGNING_ALLOWED=NO` built it from 0.13.0 to
+    0.13.2, an app embedded none: on 9 Dec a workspace's app could not keep its own device secret, so its sign-in failed before it
+    asked its server anything. These words name no certificate, and a setting on xcodebuild's command line overrides the
+    project's own (Xcode says "Using codesigning identity override: -"); a build phase of the project's still runs as the person
+    and could sign with whatever the person can, which is the once-per-workspace question's, as before. */
+export const SIGN_LOCALLY = ["CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=-", "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER=", "PROVISIONING_PROFILE="] as const;
 
 export interface BuildRan { code: number | null; out: string; stdout: string }
 /** Runs xcodebuild: its output and errors together (`out`), and its output alone (`stdout`, where `-list -json` writes its JSON and
@@ -323,7 +332,7 @@ export async function buildAndRun(run: Runner, build: BuildRunner, opts: { dir: 
   if ("stopped" in chosen) return { ok: false, why: chosen.why, lines: [], stopped: "during-build" };
   if ("why" in chosen) return { ok: false, why: chosen.why, lines: chosen.lines };
   if (!go.start()) return { ok: false, why: "the build was stopped", lines: [], stopped: "before-build" };
-  const r = await stoppable(build, ["xcodebuild", kind, project, "-scheme", chosen.scheme, "-destination", `id=${opts.udid}`, "-derivedDataPath", dd, "-configuration", "Debug", "-quiet", "CODE_SIGNING_ALLOWED=NO", "build"], BUILD_MS, go.keep);
+  const r = await stoppable(build, ["xcodebuild", kind, project, "-scheme", chosen.scheme, "-destination", `id=${opts.udid}`, "-derivedDataPath", dd, "-configuration", "Debug", "-quiet", ...SIGN_LOCALLY, "build"], BUILD_MS, go.keep);
   if (r === null) return { ok: false, why: "the build was stopped while it ran", lines: [], stopped: "during-build" };
   if (r.code !== 0) {
     const lines = errorLines(r.out, src, hide);

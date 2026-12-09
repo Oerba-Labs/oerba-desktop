@@ -193,13 +193,27 @@ only wires them in.
     -project|-workspace <the copy's project>` when `lab ios` named no scheme (10 minutes, since it fetches the project's packages
     first); `/usr/bin/xcrun xcodebuild
     -project|-workspace <the copy's project> -scheme <scheme> -destination id=<udid> -derivedDataPath <dd> -configuration Debug -quiet
-    CODE_SIGNING_ALLOWED=NO build` (20 minutes, 32 MB of output), each in a process group of its own; then, on the device chosen by
+    CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= PROVISIONING_PROFILE= build` (20
+    minutes, 32 MB of output), each in a process group of its own; then, on the device chosen by
     Open in Dev Panel's own rules and
     calls (above), `/usr/bin/plutil -extract CFBundleIdentifier raw -o - <app>/Info.plist`, `simctl install <udid> <app>` and `simctl
     launch --terminate-running-process <udid> <bundle id>`. The app is found in the copy's DerivedData alone, a real folder; its
     bundle id is held to a bundle id's shape. Xcode's own checks of package plugins and macros are left on (no
     `-skipPackagePluginValidation`, no `-skipMacroValidation`), so a package's plugin or macro runs only once the person has trusted
     it in Xcode.
+  - *How it is signed* (0.13.3). The build is signed to run locally, as Xcode's own Run signs a simulator build: ad hoc
+    (`CODE_SIGN_IDENTITY=-`, a signature made with no certificate and no key, so the Mac's keychain is asked for nothing), by hand
+    (`CODE_SIGN_STYLE=Manual`, so no team's provisioning profile is looked for or fetched), with no team and no profile named. A
+    setting on xcodebuild's command line overrides the project's own, so the project cannot make Oerba's build ask for a
+    certificate. Signed so, Xcode embeds the app's simulated entitlements: its application-identifier, and whatever the project's
+    own entitlements file names. The simulator's keychain refuses every item to an app with none (-34018), so from 0.13.0 to
+    0.13.2, built with `CODE_SIGNING_ALLOWED=NO`, a workspace's app could keep nothing there: on 9 Dec an app's device secret, so
+    its sign-in failed before it reached its server. What the entitlements let the app do is inside the panel's simulator alone.
+    Claiming another app's keychain items there (by another app's identifier, or an access group named in its entitlements) adds
+    nothing to what the yes already allows: the build's own scripts run as the person, and could always ad-hoc sign an app with
+    any entitlements they chose (`codesign -s - --entitlements`, which wants no certificate) and install it in that simulator with
+    `simctl`, as any program the person runs can. A build phase can still sign with whatever the person's keychain lets it,
+    as any program the person runs can; Oerba's own words never name a certificate.
   - *A save rebuilds it.* While the panel is open in that workspace's room on the iOS tab, showing its Swift app or nothing (that
     app's failed build), with Oerba's page at that room, the app reads `/swift` every two seconds, and a new digest that holds for
     one more read is copied and built again on the panel's device, with no question (the yes kept: without it, the watch ends). A
