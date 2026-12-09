@@ -4,7 +4,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import { createHash } from "node:crypto";
-import { AGENT, cleanPath, cookieDeletes, cookieUpstream, setCookieDown, fetchSiteAllowed, forwardedHeader, hostAllowed, loopbackUpstream, neverSent, ONDEMAND, originAllowed, responseHeaders, rewriteLocation, upstreamHeaders, upstreamName, vet } from "../src/relay/rules";
+import { AGENT, authorizationUpstream, cleanPath, cookieDeletes, cookieUpstream, setCookieDown, fetchSiteAllowed, forwardedHeader, hostAllowed, loopbackUpstream, neverSent, ONDEMAND, onDemandBearer, originAllowed, responseHeaders, rewriteLocation, upstreamHeaders, upstreamName, vet } from "../src/relay/rules";
 import { COMMON_PORTS, RelayManager } from "../src/relay/manager";
 import { approvedOpen, localAddress, NOTIFY_PORTS, WEB_PORTS } from "../src/policy/browser";
 import { buildMenu, labelsOf } from "../src/present/menu";
@@ -102,9 +102,28 @@ test("a request target must be origin-form", () => {
   assert.deepEqual(vet({ host: "localhost:8081", origin: "http://evil" }, "GET", "/", 8081), { ok: false, status: 403, why: "origin" });
 });
 
+// The shape of an On-Demand key, made up: ten letters or digits, a hyphen, twenty-two.
+const KEY = "Ab3dE6gH9j-Kl2nOp5rSt8vWx1zA4cDe7";
+
+test("only the app's own bearer goes on: never an On-Demand key, read as On-Demand reads it and a little wider, and never a scheme a browser sends by itself", () => {
+  for (const v of [`Bearer ${KEY}`, `bearer ${KEY}`, `BEARER   ${KEY}  `, `Bearer\t${KEY}`, `Bearer ${KEY}\u0085`]) assert.equal(onDemandBearer(v), true, JSON.stringify(v));
+  for (const v of [
+    "Bearer t", "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl", `Basic ${KEY}`, `Token ${KEY}`, `Bearer ${KEY}x`, `Bearer x${KEY}`,
+    `Bearer ${KEY.replace("-", "_")}`, "Bearer Ab3dE6gH9-Kl2nOp5rSt8vWx1zA4cDe7", `Bearer ${KEY} extra`, `Bearer${KEY}`, "",
+  ]) assert.equal(onDemandBearer(v), false, JSON.stringify(v));
+  const head = (authorization: string | string[]) => upstreamHeaders({ host: "localhost:8081", authorization }, "8081--main--demo--alice.ondemand.oerba.dev")["authorization"];
+  assert.equal(head("Bearer app.token-of_its.own"), "Bearer app.token-of_its.own", "the app's own bearer goes on unchanged");
+  assert.equal(head("bearer\tt"), "bearer\tt");
+  for (const v of ["Basic dXNlcjpwYXNz", "Digest username=\"a\"", "Negotiate YIIB", "NTLM TlRMTVNT", "Token t", "Bearer", "Bearert", ""]) assert.equal(head(v), undefined, `${v}: a browser's own, or not a bearer`);
+  assert.equal(head(`Bearer ${KEY}`), undefined, "the person's On-Demand key never does");
+  assert.equal(head(`bearer   ${KEY} `), undefined);
+  assert.equal(head(["Bearer a", "Bearer b"]), undefined, "nor two at once");
+  assert.equal(authorizationUpstream("Bearer x"), "Bearer x");
+});
+
 test("what is never sent upstream, and the token parameters cut from the address", () => {
   const sent = upstreamHeaders({
-    host: "localhost:8081", origin: "http://localhost:8081", cookie: "a=b", authorization: "Bearer t", "proxy-authorization": "x", "on-demand-session-token": "t",
+    host: "localhost:8081", origin: "http://localhost:8081", cookie: "a=b", authorization: `Bearer ${KEY}`, "proxy-authorization": "x", "on-demand-session-token": "t",
     "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty", "sec-fetch-user": "?1", forwarded: "for=1.2.3.4", "x-forwarded-for": "6.6.6.6", "x-forwarded-host": "evil", "x-forwarded-proto": "https",
     "tailscale-user-login": "boss@github", "x-real-ip": "1.1.1.1", connection: "keep-alive, x-private", "x-private": "1", "keep-alive": "5", upgrade: "h2c", "transfer-encoding": "chunked", te: "trailers", expect: "100-continue",
     accept: "text/html", "user-agent": "ua", "x-app": "kept", "content-type": "application/json",
@@ -112,7 +131,8 @@ test("what is never sent upstream, and the token parameters cut from the address
   assert.deepEqual(Object.keys(sent).sort(), ["accept", "content-type", "forwarded", "host", "user-agent", "x-app"]);
   assert.equal(sent["host"], "8081--main--demo--alice.ondemand.oerba.dev");
   assert.equal(sent["forwarded"], 'proto=http;host="localhost:8081"', "the relay's own Forwarded, never the client's");
-  for (const n of ["Origin", "Authorization", "Sec-Fetch-Mode", "X-Forwarded-Host", "Forwarded", "On-Demand-Session-Token", "Tailscale-User-Login", "Transfer-Encoding"]) assert.equal(neverSent(n), true, n);
+  for (const n of ["Origin", "Proxy-Authorization", "Sec-Fetch-Mode", "X-Forwarded-Host", "Forwarded", "On-Demand-Session-Token", "Tailscale-User-Login", "Transfer-Encoding"]) assert.equal(neverSent(n), true, n);
+  assert.equal(neverSent("Authorization"), false, "the app's own, judged by onDemandBearer");
   assert.equal(cleanPath("/a?x=1&access_token=s&ondemand_session_token=t&y=2"), "/a?x=1&y=2");
   assert.equal(cleanPath("/a?ACCESS_TOKEN=s"), "/a");
   assert.equal(cleanPath("/a?%61ccess_token=s&k=v"), "/a?k=v");
@@ -287,7 +307,7 @@ test("no browser header, credential, client's forwarded header or token reaches 
   await request(f.local, {
     path: "/x?keep=1&access_token=SECRET&ondemand_session_token=SECRET2",
     headers: {
-      origin: `http://localhost:${f.local}`, cookie: "session=abc; admin=local-tool; ondemand_session_token=zzz", authorization: "Bearer SECRET", "proxy-authorization": "Basic x", "on-demand-session-token": "SECRET3",
+      origin: `http://localhost:${f.local}`, cookie: "session=abc; admin=local-tool; ondemand_session_token=zzz", authorization: "Bearer SECRET0000-SECRET0000000000000000", "proxy-authorization": "Basic x", "on-demand-session-token": "SECRET3",
       "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty", "sec-fetch-user": "?1", forwarded: "for=6.6.6.6", "x-forwarded-for": "6.6.6.6", "x-forwarded-host": "evil.example", "x-forwarded-proto": "https",
       "tailscale-user-login": "someone@github", connection: "keep-alive", "x-keep": "yes",
     },
@@ -299,13 +319,19 @@ test("no browser header, credential, client's forwarded header or token reaches 
   assert.equal(got.headers["forwarded"], `proto=http;host="127.0.0.1:${f.local}"`, "the client's for=6.6.6.6 is replaced by where the request was made");
   assert.equal(got.headers["x-keep"], "yes");
   assert.ok(!JSON.stringify(got).includes("SECRET"));
+  // the app's own bearer, as Orpheus's iOS app signs its requests, reaches it unchanged
+  await request(f.local, { path: "/api/me", headers: { authorization: "Bearer app-token.of_its-own" } });
+  assert.equal(seen.at(-1)!.headers["authorization"], "Bearer app-token.of_its-own");
   // and the same for an upgrade
-  const { socket } = await handshake(f.local, { origin: `http://localhost:${f.local}`, cookie: "a=b", authorization: "Bearer SECRET", "x-forwarded-host": "evil", "sec-websocket-protocol": "expo" });
+  const { socket } = await handshake(f.local, { origin: `http://localhost:${f.local}`, cookie: "a=b", authorization: "Bearer SECRET0000-SECRET0000000000000000", "x-forwarded-host": "evil", "sec-websocket-protocol": "expo" });
   socket.destroy();
   const up = seen.at(-1)!;
   for (const h of ["origin", "authorization", "x-forwarded-host"]) assert.equal(up.headers[h], undefined, `ws ${h}`);
   assert.equal(up.headers["forwarded"], `proto=http;host="127.0.0.1:${f.local}"`, "ws forwarded");
   assert.equal(up.headers["sec-websocket-protocol"], "expo");
+  const second = await handshake(f.local, { authorization: "Bearer app-token.of_its-own" });
+  second.socket.destroy();
+  assert.equal(seen.at(-1)!.headers["authorization"], "Bearer app-token.of_its-own", "ws: the app's own bearer");
 });
 
 test("a page of one forward may call another forward of the same workspace, and no other forward or localhost port", async () => {

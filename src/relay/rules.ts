@@ -91,13 +91,12 @@ export function vet(headers: Headers, method: string, url: string | undefined, p
   return { ok: true };
 }
 
-/** Headers that are never sent upstream: the browser's (Origin, Fetch Metadata, Cookie of every other localhost site), every
-    credential (the relay holds none and a dev app's must not reach On-Demand's: its identity step and token reader read an
-    Authorization: Bearer as an explicit session token, ondemandd/httpmw/trustedidentity.go hasExplicitToken and
-    httpmw/apikey.go bearerToken, so it would be refused), On-Demand's session-token header, every Forwarded / X-Forwarded-* a
-    client sent, the identity header's family, and the hop-by-hop headers. */
+/** Headers that are never sent upstream: the browser's (Origin, Fetch Metadata, Cookie of every other localhost site),
+    Proxy-Authorization, On-Demand's session-token header, every Forwarded / X-Forwarded-* a client sent, the identity header's
+    family, and the hop-by-hop headers. `Authorization` goes on only as the workspace app's own bearer (`authorizationUpstream`,
+    below). */
 const NEVER = new Set([
-  "origin", "authorization", "proxy-authorization", "on-demand-session-token", "forwarded", "x-real-ip", "true-client-ip",
+  "origin", "proxy-authorization", "on-demand-session-token", "forwarded", "x-real-ip", "true-client-ip",
   "cf-connecting-ip", "x-lab-door", "host", "expect", "referer",
   "connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "proxy-authenticate",
 ]);
@@ -136,6 +135,29 @@ export function cookieDeletes(line: string, now = Date.now()): boolean {
   return false;
 }
 
+/** An On-Demand API key: ten letters or digits, a hyphen, twenty-two more (ondemandd/apikey/apikey.go Generate, from cryptorand's
+    Default alphabet of digits and letters). */
+const ONDEMAND_KEY = /^[0-9A-Za-z]{10}-[0-9A-Za-z]{22}(?![\s\S])/;
+
+/** Whether an `Authorization` header carries an On-Demand key as its bearer. On-Demand reads `Bearer <key>` as the request naming
+    its own credential (httpmw/apikey.go bearerToken: the scheme in any case, the rest trimmed), and on a workspace app's name
+    takes every other bearer for the app's own and passes it to the app. A forward never carries the person's On-Demand
+    credential, so it drops this one. It is read a little more widely than On-Demand reads it (any whitespace after the scheme
+    and around the key), so that whatever On-Demand would take for a key is dropped. */
+export function onDemandBearer(value: string): boolean {
+  const m = /^bearer[\s\u0085]+([\s\S]*)/i.exec(value);
+  return m !== null && ONDEMAND_KEY.test(m[1]!.replace(/^[\s\u0085]+|[\s\u0085]+$/g, ""));
+}
+
+/** The `Authorization` header that goes upstream, or null. Only a bearer, the workspace app's own (`Bearer <its token>`, as a
+    mobile app in the Simulator or a page's script signs its requests to its API), since a browser never adds one by itself; so
+    not Basic, Digest, Negotiate or NTLM, which a browser sends by itself from credentials it holds for `localhost:<n>`, and which
+    may be another local program's from the same number; not the person's On-Demand key (`onDemandBearer`); and never two. */
+export function authorizationUpstream(v: string | string[]): string | null {
+  if (Array.isArray(v) || !/^bearer[\s\u0085]/i.test(v) || onDemandBearer(v)) return null;
+  return v;
+}
+
 /** Whether a header name is one the relay never sends on. */
 export function neverSent(name: string): boolean {
   const n = name.toLowerCase();
@@ -166,6 +188,7 @@ export function upstreamHeaders(incoming: Headers, name: string, cookieNames: Re
     const key = k.toLowerCase();
     if (v === undefined || neverSent(key) || named.has(key)) continue;
     if (key === "cookie") { const c = cookieUpstream(one(v), cookieNames); if (c !== null) out[key] = c; continue; }
+    if (key === "authorization") { const a = authorizationUpstream(v); if (a !== null) out[key] = a; continue; }
     out[key] = v;
   }
   out["host"] = name;
