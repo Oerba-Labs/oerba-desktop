@@ -34,15 +34,20 @@ const LIST_MS = 10 * 60_000;
 const BUILD_MS = 20 * 60_000;
 const INSTALL_MS = 120_000;
 const QUICK = 30_000;
-/** Signed to run locally (0.13.3), as Xcode's own Run signs a simulator build: ad hoc (`-`, which uses no certificate or key of
-    the Mac's and asks the keychain for nothing), by hand so that no team's provisioning profile is looked for, with no team and
-    no profile named. Xcode then embeds the app's simulated entitlements, its application-identifier at least. Without them the
-    simulator's keychain refuses the app every item (-34018). Unsigned, as `CODE_SIGNING_ALLOWED=NO` built it from 0.13.0 to
-    0.13.2, an app embedded none: on 9 Dec a workspace's app could not keep its own device secret, so its sign-in failed before it
-    asked its server anything. These words name no certificate, and a setting on xcodebuild's command line overrides the
-    project's own (Xcode says "Using codesigning identity override: -"); a build phase of the project's still runs as the person
-    and could sign with whatever the person can, which is the once-per-workspace question's, as before. */
-export const SIGN_LOCALLY = ["CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=-", "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER=", "PROVISIONING_PROFILE="] as const;
+/** Signed to run locally (0.13.3), as Xcode's own Run signs a simulator build: ad hoc (`-`, which codesign(1) says "does not use
+    an identity at all", so no certificate or key of the Mac's is named or looked up), by hand so that no team's provisioning
+    profile is looked for, with no team and no profile named, and with no codesign flags of the project's. Xcode then embeds the
+    app's simulated entitlements, its application-identifier at least. Without them the simulator's keychain refuses the app every
+    item (-34018). Unsigned, as `CODE_SIGNING_ALLOWED=NO` built it from 0.13.0 to 0.13.2, an app embedded none: on 9 Dec a
+    workspace's app could not keep its own device secret, so its sign-in failed before it asked its server anything.
+    A setting on xcodebuild's command line overrides the project's own, conditional `[sdk=…]` variants included, which is why
+    each signing setting is named here. `OTHER_CODE_SIGN_FLAGS=` is one of them: a project's own flags are appended after Xcode's
+    `--sign -`, and codesign takes the last `--sign`, so a project naming an identity there had Xcode sign with it (a trial of 9
+    Dec, with an identity that does not exist: `--sign - --sign <it>`, and the build failed looking for it). With the flag
+    emptied here the same project built ad hoc, as did one setting `EXPANDED_CODE_SIGN_IDENTITY` and one setting the identity,
+    the style and the flags for the simulator alone. A build phase of the project's still runs as the person and could sign with
+    whatever the person can, which is the once-per-workspace question's, as before. */
+export const SIGN_LOCALLY = ["CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=-", "DEVELOPMENT_TEAM=", "PROVISIONING_PROFILE_SPECIFIER=", "PROVISIONING_PROFILE=", "OTHER_CODE_SIGN_FLAGS="] as const;
 
 export interface BuildRan { code: number | null; out: string; stdout: string }
 /** Runs xcodebuild: its output and errors together (`out`), and its output alone (`stdout`, where `-list -json` writes its JSON and
