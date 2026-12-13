@@ -22,6 +22,7 @@ import { realEngine, Updater, type Engine } from "./update/updater";
 import type { Idle } from "./update/decide";
 import { UpdateWindow } from "./update/window";
 import type { PresentFetch } from "./present/fetch";
+import type { DriveAction } from "./present/drive";
 import { RelayManager } from "./relay/manager";
 import { loopbackUpstream, ONDEMAND } from "./relay/rules";
 import { desktop, external, installHardening, setRole } from "./shell/hardening";
@@ -414,6 +415,7 @@ app.whenReady().then(() => {
     setup: (action) => devSetup?.act(action),
     setupSeen: () => devSetup?.resume(),
     setupGone: () => devSetup?.forget(),
+    stopDrive: () => presence?.stopDriving(),
   }, splitMemory);
   const memory = new DeviceMemory(path.join(scratch ?? app.getPath("userData"), "devices.json"));
   // The panel opens on the platform it last showed (0.11.0), so that a person who works on Android is not put on iOS at each start.
@@ -442,6 +444,10 @@ app.whenReady().then(() => {
     showWeb: (t: WebTarget) => panel?.showWeb(t),
     sayWeb: (status: string, loading?: boolean, label?: string) => panel?.sayWeb(status, loading, label),
     setup: (view?: SetupView) => { showWindow(); devSetup?.open(view); },
+    driving: (by: string | null) => panel?.setDriving(by),
+    act: (action: DriveAction, signal?: AbortSignal) => panel?.act(action, signal) ?? Promise.resolve(null),
+    watch: (on: boolean) => panel?.watch(on),
+    seen: () => panel?.seen ?? false,
   };
   presence = new Presence({ oerbaOrigin: config.oerbaOrigin, fetchFn: presentFetch, intervalMs: config.presentMs, windowShown: () => !!win && win.isVisible() && !win.isMinimized(), show: showWindow, openRoute, palette: openPalette, openUpdate: () => updateWindow?.show(), restartForUpdate, onIn: () => updater.start(), quit: () => app.quit(), relay, openLocal: (u) => external.open(u), panel: devPanel, memory, ports: config.selftest ? null : onDemandPorts(presentFetch), swiftBase: scratch ?? app.getPath("userData") });
   presence.start();

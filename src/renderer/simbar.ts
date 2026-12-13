@@ -11,8 +11,8 @@ import { COMMAND_MAX } from "../devsetup/steps";
 type Tab = "ios" | "android" | "browser";
 type Size = "phone" | "tablet" | "desktop" | "fill";
 interface WebState { label: string; size: Size; status: string; loading: boolean; shown: boolean; devtools: boolean; refused: number; held: string }
-interface BarState { device: string; app: string; status: string; loading: boolean; tab: Tab; platform: "ios" | "android"; pressing: boolean; web: Partial<WebState>; filled: boolean; expanded: boolean; look: unknown; setup: unknown }
-type Action = "devices" | "close" | "tab-ios" | "tab-android" | "tab-browser" | "ports" | "reload" | "devtools" | "size-phone" | "size-tablet" | "size-desktop" | "size-fill" | "open-link" | "split" | "expand";
+interface BarState { device: string; app: string; status: string; loading: boolean; tab: Tab; platform: "ios" | "android"; pressing: boolean; web: Partial<WebState>; filled: boolean; expanded: boolean; look: unknown; setup: unknown; driving: unknown }
+type Action = "devices" | "close" | "tab-ios" | "tab-android" | "tab-browser" | "ports" | "reload" | "devtools" | "size-phone" | "size-tablet" | "size-desktop" | "size-fill" | "open-link" | "split" | "expand" | "stop-drive";
 // Set up a device (0.9.0), as the main process sends it (src/devsetup/controller.ts, SetupBar).
 interface SetupStep { id: string; title: string; detail: string; who: string; status: string; command: string | null; open: string | null; openLabel: string; ticks: string }
 interface SetupPlatform { platform: string; title: string; steps: SetupStep[]; done: number; total: number; ready: boolean; next: string | null }
@@ -71,6 +71,11 @@ function draw(raw: unknown): void {
   el("name").classList.toggle("placeholder", device === "");
   el("app").textContent = typeof s.app === "string" ? s.app.slice(0, 80) : "";
   const said = typeof s.status === "string" ? s.status : "";
+  // A workspace's agent driving the app (0.14.0): who, from the first action, with Stop, in the place of the app's name and the status.
+  // The name is the main process's, a plain one of at most 30 characters, and only ever set as text.
+  const driving = tab === "android" && typeof s.driving === "string" && s.driving !== "" ? s.driving.slice(0, 30) : null;
+  document.querySelector("header")?.classList.toggle("driven", driving !== null);
+  el("drivingby").textContent = driving === null ? "" : `${driving} is driving`;
   el("status").textContent = said.slice(0, 120);
 
   el("portname").textContent = typeof web.label === "string" ? web.label.slice(0, 80) : "";
@@ -270,6 +275,7 @@ if (bridge) {
   const on = (id: string, action: Action): void => { el(id).addEventListener("click", () => { void bridge.act(action); }); };
   on("device", "devices");
   on("close", "close");
+  on("stopdrive", "stop-drive");
   on("tab-ios", "tab-ios");
   on("tab-android", "tab-android");
   on("tab-browser", "tab-browser");

@@ -9,7 +9,11 @@ import path from "node:path";
 import { homedir } from "node:os";
 import { readWho } from "../setup/who";
 import { buildMenu, labelsOf, type Action, type MenuItem } from "./menu";
-import { getBytes, getJsonObject, postJson, type PresentFetch } from "./fetch";
+import { getBytes, getJsonObject, getNext, postJson, type PresentFetch } from "./fetch";
+import { DRIVE_PORT, driveUrl, MAX_DRIVE_BYTES, type DriveAction } from "./drive";
+import { DriveSession, type DriveIo, type SessionDeps } from "./session";
+import { scaleShot } from "../sim/shot";
+import type { Acted } from "../sim/emu-rules";
 import { FORWARD_HEADROOM, forwardNote, MAX_LIST_BYTES, parseList, parseSummary, resultBody, SWIFT_FORWARDS, swiftForwardPorts, swiftUrl, type ForwardOutcome, type SwiftFile } from "./swift";
 import { answerBody, AskMemory, askUrl, ASK_PORT, MAX_ASK_BYTES, parseAsk, type Answer, type Ask } from "./ask";
 import { badgeText, decide, freshMemory, Limiter, type Item, type Memory } from "./notify";
@@ -78,6 +82,14 @@ export interface PanelDeps {
   sayWeb(status: string, loading?: boolean, label?: string): void;
   /** Shows Set up a device (0.9.0), on its cards or one platform's steps (on that platform's tab), the window with it. */
   setup(view?: SetupView): void;
+  /** The bar says who is driving the app, with Stop, or (null) that no one is (0.14.0). */
+  driving(by: string | null): void;
+  /** Has the Android helper carry out one action a workspace's agent asked for; null where it did not answer. */
+  act(action: DriveAction, signal?: AbortSignal): Promise<Acted | null>;
+  /** Has the Android helper keep the app's logs, or let them go. */
+  watch(on: boolean): void;
+  /** Whether the bar is where the person can see it: the panel is open and not stepped aside. */
+  seen(): boolean;
 }
 
 export interface Deps {
@@ -229,6 +241,26 @@ export class Presence {
       return url === null ? Promise.resolve(false) : postJson(this.d.fetchFn, url, body);
     },
   };
+  /** The driving session (0.14.0; src/present/session.ts), if one runs: only for the workspace whose app the panel shows on an Android
+      emulator. One at a time, as the panel shows one app. */
+  private drive: { key: string; session: DriveSession } | null = null;
+  /** The workspaces whose agent the person stopped, by wsKey: none drives again until the person has its app opened on a device again
+      (a press, or the Open of a question it asked), which lets it go. A standing yes opening it by itself does not. In memory only. */
+  private readonly driveHeld = new Set<string>();
+  /** How a workspace's driving port is asked and answered: at its own door, as the person, by Deps' fetch, with no redirects, 25 seconds
+      for a `/next` and MAX_DRIVE_BYTES of it, and 10 seconds for a `/done`. Replaced only by the self-test. */
+  driveIo: DriveIo = {
+    next: (owner, name, signal) => {
+      const url = driveUrl(owner, name, "next");
+      return url === null ? Promise.resolve({ kind: "failed" as const }) : getNext(this.d.fetchFn, url, signal, 25_000, MAX_DRIVE_BYTES);
+    },
+    done: (owner, name, body) => {
+      const url = driveUrl(owner, name, "done");
+      return url === null ? Promise.resolve(false) : postJson(this.d.fetchFn, url, body, 10_000);
+    },
+  };
+  /** The session's own timings; the self-test gives shorter. */
+  driveTimings: SessionDeps["timings"];
   private portMem = freshPortMemory();
   /** When each workspace was last offered, and the offers' own budget: a workspace's code decides when Metro listens, so its offers
       never use the room of the notifications that matter (a deploy that failed, a thing that waits). */
@@ -269,6 +301,7 @@ export class Presence {
 
   /** Called if the person is put back on the setup screen. */
   setOut(): void {
+    this.drive?.session.end("Oerba was put back on its setup screen");
     this.inOerba = false;
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
@@ -277,6 +310,7 @@ export class Presence {
   }
 
   stop(): void {
+    this.drive?.session.end("Oerba Desktop was quit");
     this.setOut();
     globalShortcut.unregisterAll();
     this.tray?.destroy();
@@ -358,10 +392,12 @@ export class Presence {
       if (r.ports ? r.ports.includes(SWIFT_PORT) : this.swiftReady.has(k)) swiftReady.add(k);
       const known = r.ports ?? this.listening.get(k);
       if (r.ports?.includes(ASK_PORT)) asking.push({ owner: r.owner, name: r.name });
-      // The asking port is a request to this app, never a dev server: it is kept out of every list a forward or a page is chosen from.
-      if (known) listening.set(k, known.filter((p) => p !== ASK_PORT && p !== SWIFT_PORT));
+      // The asking, Swift and driving ports are requests to this app, never a dev server: they are kept out of every list a forward or a
+      // page is chosen from.
+      if (known) listening.set(k, known.filter((p) => p !== ASK_PORT && p !== SWIFT_PORT && p !== DRIVE_PORT));
     }
     this.listening = listening;
+    this.driveSync(readings, stopped);
     this.swiftReady = swiftReady;
     // A port the workspace starts listening on while the panel shows its Swift app is forwarded too, and said in the bar (0.13.1).
     void this.swiftPortsRead().catch(() => undefined);
@@ -383,6 +419,51 @@ export class Presence {
     for (const item of this.offerLimiter.admit(items, Date.now())) sink.show(item, clicks.get(item) ?? (() => this.d.openRoute(item.route)));
     return stopped;
   }
+
+  /** What the panel shows that a workspace's agent may drive (0.14.0): a workspace's Metro app, on an Android emulator, with the bar where
+      the person can see it. Null otherwise, and never for iOS or a Swift app. */
+  private drivable(): { owner: string; name: string; remote: number; udid: string } | null {
+    const panel = this.d.panel;
+    if (!panel?.isOpen() || !panel.seen()) return null;
+    const ctx = panel.context();
+    const dev = panel.device();
+    if (ctx === null || dev === null || !METRO_PORTS.includes(ctx.remote) || avdOf(dev.udid) === null) return null;
+    return { owner: ctx.owner, name: ctx.name, remote: ctx.remote, udid: dev.udid };
+  }
+
+  /** Starts, or ends, the driving session by what the ports read says: a session ends where its workspace's driving port is no longer
+      listed (a failed read keeps what was known); one starts where the panel shows that workspace's app on an Android emulator, the port
+      is listed, and the person has not stopped that workspace since its app was last opened on a device. */
+  private driveSync(readings: readonly Reading[], stopped: ReadonlySet<string>): void {
+    const listed = new Set<string>();
+    const unread = new Set<string>();
+    for (const r of readings) {
+      const k = wsKey(r.owner, r.name);
+      if (stopped.has(k)) continue;
+      if (r.ports === null) unread.add(k);
+      else if (r.ports.includes(DRIVE_PORT)) listed.add(k);
+    }
+    const cur = this.drive;
+    if (cur && !listed.has(cur.key) && !unread.has(cur.key)) cur.session.end("its driving port is no longer listening");
+    if (this.drive) return;
+    const t = this.drivable();
+    const panel = this.d.panel;
+    if (t === null || !panel) return;
+    const key = wsKey(t.owner, t.name);
+    if (!listed.has(key) || this.driveHeld.has(key)) return;
+    // The panel must still show this very app, on this very emulator, for the session to go on.
+    const same = (): boolean => { const c = this.drivable(); return c !== null && c.udid === t.udid && c.remote === t.remote && wsKey(c.owner, c.name) === key; };
+    const session: DriveSession = new DriveSession({
+      owner: t.owner, name: t.name, io: this.driveIo, showing: same,
+      act: (a, signal) => panel.act(a, signal), scale: (png) => scaleShot(png), driving: (by) => panel.driving(by), watch: (on) => panel.watch(on),
+      ended: (_why, byStop) => { if (this.drive?.session === session) this.drive = null; if (byStop) this.driveHeld.add(key); },
+      ...(this.driveTimings ? { timings: this.driveTimings } : {}),
+    });
+    this.drive = { key, session };
+  }
+
+  /** The bar's Stop: the session ends, the waiting action is answered so, and the workspace is held off until its app is opened again. */
+  stopDriving(): void { this.drive?.session.stop(); }
 
   /** Reads each asking workspace's request in turn and answers those not seen before, until one reaches the person (a question or
       an open); the rest wait for a later cycle. One answered with no question does not stop the round, so a workspace asking in a
@@ -528,6 +609,9 @@ export class Presence {
       number the forward took, and says in one notification what it did. A press while one is running is ignored. Only the menu calls it. */
   async openInSimulator(owner: string, name: string, port: number, udid: string | null = null, opts: { platform?: Platform; granted?: boolean } = {}): Promise<OpenResult> {
     if (!METRO_PORTS.includes(port)) return { kind: "failed", why: `${port} is not Metro's port` };
+    // The app opened on a device again, by the person's press or the Open of a question, lets a workspace the person stopped drive again
+    // (0.14.0). A standing yes opening it for the workspace's own request (granted false) is no one's press, and does not.
+    if (opts.granted !== false) this.driveHeld.delete(wsKey(owner, name));
     const route = workspaceRoute(owner, name) ?? "#/";
     const say = (title: string, body: string): void => {
       for (const item of this.limiter.admit([{ title: clean(title, 60), body: clean(body, 200), route }], Date.now())) sink.show(item, () => this.d.openRoute(item.route));

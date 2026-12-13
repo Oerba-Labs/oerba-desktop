@@ -70,6 +70,14 @@ button.device .chev { width: 12px; height: 12px; color: var(--muted); }
 /* While the bar says something, it takes the app's place. */
 header.busy .app { display: none; }
 header:not(.busy) .status { display: none; }
+/* A workspace's agent driving the app (0.14.0): who, and Stop, in the place of the app's name and the status, for as long as it does. */
+.driving { display: none; flex: 1; min-width: 0; align-items: center; gap: 8px; }
+header.driven .driving { display: flex; }
+/* Important, for the rules below that show the app's name while the bar says something: nothing else is said while it is driven. */
+header.driven .app, header.driven .status { display: none !important; }
+.drivingby { flex: 1; min-width: 0; color: var(--warn); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.stopdrive { flex: none; height: 26px; padding: 0 10px; border-color: var(--warn); background: var(--warn-soft); color: var(--warn); font-weight: 600; }
+button.stopdrive:hover { background: var(--warn); color: var(--surface); }
 /* Close: the room's icon button, at the row's far right. */
 button.close { flex: none; width: 32px; height: 32px; padding: 0; justify-content: center; margin-left: auto; color: var(--ink2); }
 button.close .ic { width: 16px; height: 16px; }

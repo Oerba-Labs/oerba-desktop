@@ -5,7 +5,7 @@ import dgram from "node:dgram";
 import http from "node:http";
 import { mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { app, autoUpdater as squirrel, BrowserWindow, ipcMain, nativeTheme, session, webContents, WebContentsView, type WebPreferences } from "electron";
+import { app, autoUpdater as squirrel, BrowserWindow, ipcMain, nativeImage, nativeTheme, session, webContents, WebContentsView, type WebPreferences } from "electron";
 import type { Config } from "./config";
 import type { NavPolicy } from "./policy/navigation";
 import type { Presence } from "./present/presence";
@@ -15,6 +15,10 @@ import type { Idle } from "./update/decide";
 import type { UpdateWindow } from "./update/window";
 import { agentAsk, consent, sink } from "./present/presence";
 import { AskMemory, ASK_PORT } from "./present/ask";
+import { DRIVE_PORT } from "./present/drive";
+import type { DriveIo } from "./present/session";
+import type { Acted } from "./sim/emu-rules";
+import { scaleShot } from "./sim/shot";
 import type { Item } from "./present/notify";
 import { desktop, external, refusals, setRole } from "./shell/hardening";
 import { simulator, type Runner } from "./sim/run";
@@ -322,7 +326,7 @@ export async function runSelftest(h: Hooks): Promise<void> {
         const look = String(await bar.executeJavaScript("document.fonts.ready.then(() => document.querySelector('header').offsetHeight + ',' + [...document.fonts].filter((f) => f.family.replace(/\"/g, '') === 'Geist' && f.status === 'loaded').map((f) => f.weight).sort().join(' '))"));
         check("the bar is as tall as Oerba's room bar, and set in Geist, loaded from the app's own files", look.startsWith(`${BAR_HEIGHT},`) && look.split(",")[1]!.split(" ").length >= 2, look);
         const buttons = String(await bar.executeJavaScript("(document.getElementById('popout') === null) + ':' + [...document.querySelectorAll('button')].map((b) => b.id).join()"));
-        check("the bar's buttons are its three tabs, the device, the Browser tab's, and Close, and no Pop out", buttons === "true:tab-ios,tab-android,tab-browser,device,port,held,expand,close,size-phone,size-tablet,size-desktop,size-fill,reload,devtools", buttons);
+        check("the bar's buttons are its three tabs, the device, Stop (while an agent drives), the Browser tab's, and Close, and no Pop out", buttons === "true:tab-ios,tab-android,tab-browser,device,stopdrive,port,held,expand,close,size-phone,size-tablet,size-desktop,size-fill,reload,devtools", buttons);
         check("no preview was made, and none may be loaded", h.policy.simOrigin === null && !webContents.getAllWebContents().some((w) => w.getURL().startsWith("http://127.0.0.1:3200")));
         check("the bar has a bridge, and Oerba's page still has none", await bar.executeJavaScript("typeof window.oerbaSimbar === 'object'") === true && await oerba.webContents.executeJavaScript("typeof window.oerbaSimbar") === "undefined");
         await bar.executeJavaScript("document.getElementById('close').click(); 1");
@@ -1079,6 +1083,177 @@ export async function runSelftest(h: Hooks): Promise<void> {
         presence.listening = new Map();
         simulator.run = realRun;
       }
+    }
+
+    // 4h'''. A workspace's agent driving its app (0.14.0), against stand-ins for its driving port's door and the Android helper: nothing
+    // reaches a workspace or an emulator. While the panel shows the workspace's app on an emulator, and only then, a session starts at the
+    // read that lists the driving port, which is offered nowhere; its first action makes the bar say who drives, with Stop; a look comes
+    // back a JPEG at most 540 wide, with its size; an action outside the list, of the wrong shape, a swipe from the edge, is answered not
+    // done and reaches no helper; Stop answers the action waiting, clears the bar, lets go of the logs, and holds the workspace off until
+    // its app is opened on a device again by a press or a question's Open, which a standing yes is not; the port leaving the list, and the
+    // panel moving to a simulator, end a session; and a simulator is never driven.
+    {
+      await fetch(`${h.policy.oerbaOrigin}/__now/running`, { method: "POST" });
+      const panel = h.getPanel();
+      if (panel) {
+        const AVD = "Selftest_Phone";
+        const ID = `avd:${AVD}`;
+        const SERIAL = "emulator-5554";
+        const SIM = "6F6F6F6F-0000-4000-8000-6F6F6F6F6F6F";
+        const realEmu = panel.emu;
+        const realServer = panel.server;
+        const realIo = presence.driveIo;
+        const realTimings = presence.driveTimings;
+        const acted: string[] = [];
+        const watched: boolean[] = [];
+        const done: Record<string, unknown>[] = [];
+        const queue: Record<string, unknown>[] = [];
+        let asks = 0;
+        let hang = false;
+        let unhang: () => void = () => undefined;
+        let ports = [3000, 8081, DRIVE_PORT];
+        const png = nativeImage.createFromBitmap(Buffer.alloc(1080 * 600 * 4, 0x80), { width: 1080, height: 600 }).toPNG();
+        const started = { origin: "http://127.0.0.1:9", port: 9, token: "t".repeat(43), udid: ID, serial: SERIAL };
+        panel.emu = {
+          running: started, alive: true, start: async () => started, stop: async () => undefined,
+          act: async (a): Promise<Acted | null> => {
+            acted.push(a.act);
+            if (hang) await new Promise<void>((r) => { unhang = r; });
+            return a.act === "look" ? { n: 1, ok: true, why: "", png: new Uint8Array(png) } : a.act === "logs" ? { n: 1, ok: true, why: "", lines: ["a line"] } : { n: 1, ok: true, why: "" };
+          },
+          watch: (on) => { watched.push(on); },
+        };
+        panel.server = { running: null, alive: false, start: async () => ({ why: "a stand-in starts nothing" }), stop: async () => undefined };
+        const io: DriveIo = {
+          next: (_o, _n, signal) => new Promise((resolve) => {
+            asks++;
+            const q = queue.shift();
+            if (q) { resolve({ kind: "body", body: q }); return; }
+            const t = setTimeout(() => resolve({ kind: "none" }), 30);
+            signal.addEventListener("abort", () => { clearTimeout(t); resolve({ kind: "failed" }); });
+          }),
+          done: async (_o, _n, body) => { done.push(JSON.parse(body) as Record<string, unknown>); return true; },
+        };
+        presence.driveIo = io;
+        presence.driveTimings = { showingMs: 50, idleMs: 5, failMs: 5 };
+        presence.ports = async (owner, name) => (owner === "alice" && name === "demo" ? ports : null);
+        const act = (id: string, rest: Record<string, unknown>): void => { queue.push({ v: 1, id: id.padStart(16, "0"), by: "OpenCode", ...rest }); };
+        const answer = async (id: string): Promise<Record<string, unknown>> => until(`the answer to ${id}`, () => done.find((d) => d["id"] === id.padStart(16, "0")), 5000);
+        // Whether a read of the ports, and a quarter of a second, bring no ask of the workspace: no session runs.
+        const quiet = async (): Promise<boolean> => { const n = asks; await presence.refresh(); await sleep(250); return asks === n; };
+        // The press that opens the app again finds no Android SDK, and Set up a device checks a Mac with nothing on it, as 4g'' does: no
+        // program is run and no disk of this Mac's is read.
+        const realRun = simulator.run;
+        const realDisk = mac.disk;
+        simulator.run = async () => ({ code: 1, stdout: "" });
+        mac.disk = { isDir: async () => false, isFile: async () => false, list: async () => [] };
+        const at = (): Promise<void> => panel.show(ID, "Selftest Phone", { owner: "alice", name: "demo", remote: 8081 }, SERIAL);
+        try {
+          await presence.forgetAllowed();
+          await oerba.webContents.executeJavaScript(`location.hash = "#/ws/alice/demo"; 1`);
+          await until("the page at alice's room", () => ((panel.here ?? null) === "alice/demo" ? true : null));
+          await at();
+          check("the panel shows the workspace's app on an emulator, and nothing drives it before the driving port is listed", panel.device === ID && panel.context?.remote === 8081 && asks === 0 && panel.status.driving === null);
+          await presence.refresh();
+          await until("the session's first ask", () => (asks > 0 ? true : null));
+          check("the driving port listed, a session starts: it asks the workspace for an action and has the app's logs kept; the bar says no one drives yet", watched.at(-1) === true && panel.status.driving === null, JSON.stringify({ watched, driving: panel.status.driving }));
+          check("  and the driving port is offered nowhere in the menu or the ports the workspace is said to listen on", !presence.labels().some((l) => l.includes(String(DRIVE_PORT))) && !(presence.listening.get("alice/demo") ?? []).includes(DRIVE_PORT), presence.labels().join(" | "));
+
+          act("f1", { act: "look" });
+          const look = await answer("f1");
+          check("a look is answered with a JPEG at most 540 pixels wide, and its width and height", look["ok"] === true && look["width"] === 540 && look["height"] === 300 && typeof look["image"] === "string" && String(look["image"]).startsWith("/9j/"), JSON.stringify({ ...look, image: String(look["image"]).slice(0, 8) }));
+          check("  and from that first action the bar says who is driving, with Stop", panel.status.driving === "OpenCode");
+          const bar = await until("the panel's bar", () => newestBar());
+          const said = await until("the bar's words", async () => ((await bar.executeJavaScript("document.getElementById('drivingby').textContent")) === "OpenCode is driving" ? true : null), 5000).catch(() => false);
+          const stopShown = await bar.executeJavaScript("document.getElementById('stopdrive').getBoundingClientRect().width > 0 && document.getElementById('stopdrive').textContent === 'Stop'");
+          check("  in the bar's own page: \"OpenCode is driving\", and a Stop that can be pressed", said === true && stopShown === true, `${String(said)} ${String(stopShown)}`);
+
+          const before = acted.length;
+          act("f2", { act: "install" });
+          act("f3", { act: "tap", x: 1, y: 0.5 });
+          act("f4", { act: "swipe", x1: 0.5, y1: 0.01, x2: 0.5, y2: 0.5, ms: 300 });
+          act("f5", { act: "key", key: "power" });
+          const refused = await Promise.all(["f2", "f3", "f4", "f5"].map(answer));
+          check("an action outside the list, of the wrong shape, a swipe from the edge, a key not in the list: each answered not done, and none reaches the helper", refused.every((d) => d["ok"] === false) && acted.length === before, JSON.stringify(refused));
+          act("f6", { act: "tap", x: 0.5, y: 0.5 });
+          act("f7", { act: "logs", lines: 5 });
+          const [tapped, logged] = await Promise.all([answer("f6"), answer("f7")]);
+          check("a tap and the logs reach the helper, and the logs come back as lines", tapped["ok"] === true && logged["ok"] === true && JSON.stringify(logged["lines"]) === '["a line"]' && acted.slice(before).join() === "tap,logs", `${acted.join()} ${JSON.stringify(logged)}`);
+
+          // Stop, with an action waiting on the helper.
+          hang = true;
+          act("e1", { act: "tap", x: 0.2, y: 0.2 });
+          await until("an action waiting on the helper", () => (acted.length === before + 3 ? true : null));
+          await bar.executeJavaScript("document.getElementById('stopdrive').click(); 1");
+          const stopped = await answer("e1");
+          hang = false;
+          unhang();
+          await until("the bar cleared", () => (panel.status.driving === null ? true : null));
+          check("Stop answers the action waiting \"the person pressed Stop\", clears the bar and lets go of the logs", stopped["ok"] === false && stopped["why"] === "the person pressed Stop" && watched.at(-1) === false, JSON.stringify({ stopped, watched }));
+          check("  and the workspace is not driven again by the next read, though its port is still listed", await quiet());
+          check("  and the late answer of the helper was not sent", done.filter((d) => d["id"] === "00000000000000e1").length === 1);
+
+          // Opened again: a standing yes is not a press, a press (or a question's Open) is.
+          await presence.openInSimulator("alice", "demo", 8081, null, { platform: "android", granted: false });
+          panel.hideSetup();
+          await at();
+          check("the app opened again by a standing yes alone does not let the workspace drive again", await quiet());
+          await presence.openInSimulator("alice", "demo", 8081, null, { platform: "android", granted: true });
+          panel.hideSetup();
+          await at();
+          const n1 = asks;
+          await presence.refresh();
+          await until("a new session's ask", () => (asks > n1 ? true : null));
+          check("  and opened again by a press or an answered question, it may", watched.at(-1) === true);
+
+          // The port leaves the list.
+          ports = [3000, 8081];
+          await presence.refresh();
+          await until("the session to end", () => (watched.at(-1) === false ? true : null));
+          check("a session ends when the driving port leaves the workspace's ports, and holds nothing", watched.at(-1) === false && panel.status.driving === null);
+
+          // A simulator is never driven.
+          ports = [3000, 8081, DRIVE_PORT];
+          await panel.show(SIM, "iPhone 17", { owner: "alice", name: "demo", remote: 8081 });
+          check("the panel showing the workspace's app on an iPhone simulator is never driven, though its port is listed", await quiet());
+
+          // The panel moving away from the emulator, or closing, ends a session.
+          await at();
+          const n2 = asks;
+          await presence.refresh();
+          await until("a session's ask", () => (asks > n2 ? true : null));
+          await panel.show(SIM, "iPhone 17", { owner: "alice", name: "demo", remote: 8081 });
+          await until("the session to end", () => (watched.at(-1) === false ? true : null));
+          check("a session ends when the panel moves to another device", watched.at(-1) === false && panel.status.driving === null);
+          await at();
+          const n3 = asks;
+          await presence.refresh();
+          await until("a session's ask", () => (asks > n3 ? true : null));
+          await panel.close();
+          await until("the session to end", () => (watched.at(-1) === false ? true : null));
+          const n4 = asks;
+          await sleep(250);
+          check("  and when the panel closes, which leaves nothing asking", watched.at(-1) === false && asks === n4, `${asks} ${n4}`);
+        } finally {
+          simulator.run = realRun;
+          mac.disk = realDisk;
+          presence.driveIo = realIo;
+          presence.driveTimings = realTimings;
+          panel.emu = realEmu;
+          panel.server = realServer;
+          presence.ports = null;
+          presence.listening = new Map();
+          if (panel.open) await panel.close();
+          await h.getRelay().stopAll();
+        }
+      }
+      // The look's scaling, which the panel does with Electron's own images.
+      const wide = nativeImage.createFromBitmap(Buffer.alloc(1080 * 2400 * 4, 0x40), { width: 1080, height: 2400 }).toPNG();
+      const tall = scaleShot(new Uint8Array(wide));
+      const small = scaleShot(new Uint8Array(nativeImage.createFromBitmap(Buffer.alloc(300 * 200 * 4, 0x40), { width: 300, height: 200 }).toPNG()));
+      check("a screen of 1080 by 2400 is made 540 by 1200, a JPEG; a smaller one is not enlarged; a thing that is not a PNG is none",
+        tall?.width === 540 && tall.height === 1200 && tall.jpeg[0] === 0xff && tall.jpeg[1] === 0xd8 && small?.width === 300 && small.height === 200 && scaleShot(new Uint8Array(40)) === null,
+        JSON.stringify({ tall: tall && [tall.width, tall.height], small: small && [small.width, small.height] }));
     }
 
     // 4h''. Build in Dev Panel (0.13.0). A workspace serving its Swift project (`lab ios`; here a stand-in for its door) is offered the

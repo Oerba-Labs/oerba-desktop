@@ -44,6 +44,8 @@ import { android } from "./android-run";
 import { EmuServer } from "./emu-server";
 import { freshWebState, PanelBrowser, type WebState, type WebTarget } from "./webview";
 import type { Palette } from "../present/look";
+import type { DriveAction } from "../present/drive";
+import type { Acted } from "./emu-rules";
 import type { SetupBar } from "../devsetup/controller";
 import { isSetupAction } from "../devsetup/steps";
 
@@ -73,6 +75,8 @@ export interface PanelHooks {
   forwards(owner: string, name: string): number[];
   /** A press in Set up a device (0.9.0), one of isSetupAction's words: its controller's (src/devsetup/controller.ts). */
   setup(action: string): void;
+  /** The bar's Stop was pressed while a workspace's agent drives (0.14.0): the presence ends the session and holds that workspace off. */
+  stopDrive(): void;
   /** Set up a device came into sight again (a platform's tab chosen, the panel back in its room): its checks resume. */
   setupSeen(): void;
   /** The panel closed: Set up a device stops. */
@@ -100,6 +104,9 @@ export interface BarState {
   look: Palette | null;
   /** Set up a device, while it is shown on a platform's tab (0.9.0); null otherwise. */
   setup: SetupBar | null;
+  /** Who is driving the app (0.14.0; src/present/session.ts): a plain name, from the first action a workspace's agent asks until the
+      session ends; the bar then says "<name> is driving" with Stop. Null otherwise. */
+  driving: string | null;
 }
 
 /** What the bar says while the panel shows a device and no app (it was opened on its own, from the menus' Dev Panel). */
@@ -110,7 +117,7 @@ export class SimPanel {
   private preview: WebContentsView | null = null;
   private udid: string | null = null;
   private ctx: PanelContext | null = null;
-  private state: BarState = { device: "", app: "", status: "", loading: false, tab: "ios", platform: "ios", pressing: false, web: freshWebState(), filled: true, expanded: false, look: null, setup: null };
+  private state: BarState = { device: "", app: "", status: "", loading: false, tab: "ios", platform: "ios", pressing: false, web: freshWebState(), filled: true, expanded: false, look: null, setup: null, driving: null };
   /** How the window is shared with Oerba's page (src/sim/split.ts): each tab's dragged width, its even split, and Expand. */
   private split: SplitState;
   /** Where in the grip a drag was taken, while one is under way. */
@@ -170,6 +177,7 @@ export class SimPanel {
       else if (action === "tab-android") this.setTab("android");
       else if (action === "tab-browser") this.setTab("browser");
       else if (action === "ports") { if (this.tabNow === "browser" && !this.aside) this.hooks.ports(); }
+      else if (action === "stop-drive") { if (this.state.driving !== null) this.hooks.stopDrive(); }
       else if (action === "reload") this.web.reload();
       else if (action === "devtools") this.web.devtools();
       else if (action === "open-link") this.web.openHeld();
@@ -186,6 +194,23 @@ export class SimPanel {
 
   /** The tab shown. */
   get tab(): Tab { return this.tabNow; }
+
+  /** The bar says who is driving, with Stop, or (null) that no one is (0.14.0). */
+  setDriving(by: string | null): void {
+    if (by === this.state.driving) return;
+    this.put({ driving: by });
+  }
+
+  /** Has the Android helper carry out one action a workspace's agent asked for (0.14.0); null where there is none, or it did not answer. */
+  act(action: DriveAction, signal?: AbortSignal): Promise<Acted | null> {
+    return this.emu.act?.(action, undefined, signal) ?? Promise.resolve(null);
+  }
+
+  /** Has the Android helper keep the app's logs, or let them go, while a driving session runs (0.14.0). */
+  watch(on: boolean): void { this.emu.watch?.(on); }
+
+  /** Whether the bar is where the person can see it and press Stop: the panel is open and not stepped aside. */
+  get seen(): boolean { return this.open && !this.aside; }
 
   /** The platform shown, or, on Browser, the one last shown. */
   get platform(): Platform { return this.tabNow === "browser" ? this.lastPlatform : this.tabNow; }
@@ -591,6 +616,7 @@ export class SimPanel {
   /** Closes the panel and stops serve-sim. */
   async close(): Promise<void> {
     const win = this.hooks.window();
+    this.state = { ...this.state, driving: null };
     if (this.state.setup !== null) { this.state = { ...this.state, setup: null }; this.hooks.setupGone(); }
     this.udid = null;
     this.ctx = null;
