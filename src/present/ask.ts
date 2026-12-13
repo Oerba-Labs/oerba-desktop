@@ -30,7 +30,8 @@ const KEYS = ["ask", "by", "id", "platform", "port", "v"] as const;
 /** Who is asking, as the prompt names them: a plain name of at most 30 characters (letters, digits, spaces, `.`, `_`, `-`, starting
     with a letter or digit, no two spaces together), or "An agent". The workspace chose it, so it is only ever words in the prompt. */
 export function byName(v: unknown): string {
-  return typeof v === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9._-]| (?! ))*(?![\s\S])/.test(v) && v.length <= 30 && !v.endsWith(" ") ? v : "An agent";
+  // A name that begins as Oerba's, macOS's or Apple's own would read as the app's or the system's words in a bar or a prompt: not taken.
+  return typeof v === "string" && !/^(?:oerba|macos|apple)/i.test(v) && /^[A-Za-z0-9](?:[A-Za-z0-9._-]| (?! ))*(?![\s\S])/.test(v) && v.length <= 30 && !v.endsWith(" ") ? v : "An agent";
 }
 
 /** The request read at the asking port's `/request`, held to version 1's shape exactly; null for anything else. iOS is read, so

@@ -155,55 +155,70 @@ only wires them in.
   the panel shows. The workspace never reaches the Mac, and never holds the emulator's key: serve-emu's token buys the whole device
   (installing an app, files, settings, other emulators), and it stays in the helper, which is why the workspace is asked for its
   actions, rather than told where to send them.
-  - *When it runs.* Only while the dev panel is open, in its room and not stepped aside, showing a workspace's Metro app on an Android
-    emulator, for that workspace alone, and only while On-Demand's last read lists the driving port among that workspace's ports. Never
-    for the iOS Simulator (a workspace's code there reads the person's files) or a Swift app. There is no question before it starts:
-    the person put that app in the panel, by a press or by answering a request to open, and the workspace's own code already sees and
-    does on that emulator whatever its agent could. The bar is the control, below. It ends when the port leaves the list (a failed read
-    keeps what was known), after three asks in a row that fail, when the panel stops showing that app on that emulator (closed, moved
-    to another workspace, app or device, or stepped aside), when the app is put back on its setup screen or quits, or at Stop.
+  - *When it runs.* Only while the dev panel is open, in its room, not stepped aside and on its Android tab, showing a workspace's Metro
+    app on an Android emulator, for that workspace alone, and only while On-Demand's last read lists the driving port among that
+    workspace's ports. Never for the iOS Simulator (a workspace's code there reads the person's files) or a Swift app. There is no
+    question before it starts: the person put that app in the panel, by a press or by answering a request to open, and the workspace's
+    own code already sees and does on that emulator much of what its agent could. The bar is the control, below. It ends when the port
+    leaves the list (a failed read keeps what was known), after three asks in a row that fail, when the panel stops showing that app on
+    that emulator on the Android tab (closed, moved to another workspace, app or device, on the Browser tab, or stepped aside; it starts
+    again when the person comes back), when the app is put back on its setup screen or quits, or at Stop.
   - *What is read, and where.* `GET https://17359--main--<workspace>--<owner>.ondemand.oerba.dev/next` by the forwards' own rule, as
-    the person, with no credential of the session's, no redirects, 25 seconds and 4 KB at most, one ask after another. An action is held
-    to version 1's shape exactly (`parseDrive`): the keys of its act and no others, version 1, an id of sixteen hex digits, each
+    the person, by the main process's `net.fetch` (never a renderer's: it sends no `Origin` and `Sec-Fetch-Site: none`, which the workspace's
+    door requires), with no credential of the session's, no redirects, 25 seconds and 4 KB at most, one ask after another. An action is
+    held to version 1's shape exactly (`parseDrive`): the keys of its act and no others, version 1, an id of sixteen hex digits, each
     position a fraction from 0 up to but not including 1, a swipe's time a whole number from 50 to 2000 milliseconds, a text of at most
-    200 characters with no control character, a key from the list (`back`, `enter`, `delete`, `tab`, `escape` and the four arrows:
-    never home, recents or power), a number of log lines from 1 to 200, and who drives, a plain name of at most 30 characters, else
-    "An agent". Any other act, version, key or value is answered not done, and is not done in part. It names no device, app, package,
-    path or address.
+    200 characters with no control character, a key from the list (`back`, `enter`, `delete`, `tab`, `escape` and the four arrows), a
+    number of log lines from 1 to 200, and who drives, a plain name of at most 30 characters not beginning "Oerba", "macOS" or "Apple"
+    in any case, else "An agent". Any other act, version, key or value is answered not done, and is not done in part. It names no
+    device, app, package, path or address. An action the workspace serves again (its answer did not arrive) is answered again with
+    the same body and never done twice (the last 16 are kept); after a refused or malformed one, or an answer served again, the app waits
+    a quarter of a second before the next ask.
   - *What is checked before each action.* At most five a second (only the actions done are counted); no swipe starting in the top or
-    bottom 5% of the screen; and the workspace's app in front, read from serve-emu's `/api/foreground`: Expo Go (`host.exp.exponent`)
-    showing a project (its `ExperienceActivity`), not its home, its launcher or its own error screen. When it is not, the answer says
-    only "the app is not in front", and nothing of what is. The helper checks the swipe and the foreground again itself, and holds
-    what it is given to the same shape, so that a flaw in one reading does not reach the device.
-  - *How it is done.* By the helper's own channel, the utility process's port: the app sends the helper one action, in the shape above,
-    and the helper asks serve-emu's router in its own process, with the token it holds, for the tap, swipe, text or key route, or the
-    foreground, screenshot and logcat. No route is added to the front's own door, so no page, and nothing on the network, can ask for
-    these, and the token never leaves the helper for them. A look is serve-emu's PNG, which the app scales with Electron's own image
-    code to at most 540 pixels wide and sends as a JPEG: nothing is written to disk (serve-emu's screenshot directory is not set). The
-    logs are serve-emu's logcat for Expo Go's package while a session runs; because its package filter passes any line that merely
-    names the package, the app keeps only lines whose process is Expo Go's own (read from the foreground), the newest 500, and an
-    answer holds at most 200 of them, each at most 300 characters. These lines are what the app's own code logged, which the
-    workspace's code could write itself; what leaves the Mac is nothing else of its logs.
+    bottom 5% of the screen; and the workspace's app in front by two reads: serve-emu's `/api/foreground` (Expo Go, `host.exp.exponent`,
+    showing a project, its `ExperienceActivity`, not its home, launcher or error screen), and, because that read falls back to the
+    focused *app* when the focused *window* has no activity (the notification shade, the lock screen, the volume panel), the helper's own
+    read of the window that has the focus, by a fixed command of its own (`adb -s <the panel's serial> shell "dumpsys window | grep
+    mCurrentFocus"`, nothing from the workspace in it), which must name `host.exp.exponent/` and that activity. Anything unreadable
+    refuses. A refusal says only "the app is not in front", and nothing of what is. The helper checks the swipe and these reads again
+    itself, and holds what it is given to the same shape. The format of that line is taken from Android's source, and is confirmed
+    in the person's own live try; a different format would refuse, never let an action through.
+  - *How it is done.* By the helper's own channel, the utility process's port: the app sends the helper one action, and the helper asks
+    serve-emu's router in its own process, with the token it holds, for the tap, swipe, text or key route, or the foreground,
+    screenshot and logcat. Every such request carries `device=<the panel's emulator>`, so that if that emulator goes offline serve-emu
+    answers that it is not connected, and does not fall to the first device it finds (a phone on USB, another emulator) or change its
+    own choice. No route is added to the front's own door, so no page, and nothing on the network, can ask for these, and the token never
+    leaves the helper for them. (The front's own `route()` still lets the panel's page ask without `device`, as it did: whether the page
+    sends it on every request was not proved.) The helper takes at most 5 s for each read and 6 s to dispatch, and dispatches only within
+    11 s of the action's beginning, so an action the app has given up on (its limit is 20 s) is not done late. An epoch moved by the end
+    of every session means an action that began before Stop is not dispatched after it; one already dispatched finishes. A look is
+    serve-emu's PNG, which the app scales with Electron's own image code to at most 540 pixels wide and sends as a JPEG: nothing is
+    written to disk. The logs are serve-emu's logcat for Expo Go's package while a session runs; because its package filter passes any
+    line that merely names the package, the app keeps only lines whose process is Expo Go's own, the newest 500, and an answer holds at
+    most 200, each at most 300 characters. These are what the app's own code logged, which the workspace's code could write itself.
   - *What is sent back.* `POST /done` to the same door: the id, whether it was done, a sentence of at most 200 characters, control
     characters made spaces, and for a look the JPEG's base64 with its width and height, for logs the lines; at most a megabyte. Where
-    serve-emu or adb said why an action failed, that is not passed on (it can name paths on this Mac): the workspace learns that it
-    was not done. So what a workspace learns of the Mac is what is on the emulator's screen while its own app is in front, and the
-    emulator's screen size.
-  - *What the person sees, and Stop.* From the first action the bar says "<name> is driving" with **Stop**, until the session ends;
-    the name is the workspace's own word, set as text and cut. Stop answers the action waiting "the person pressed Stop", ends the
-    session, and starts none for that workspace until its app is opened on a device again by the person's press, or by the Open of a
-    request's question. The workspace's own request to open, with a standing yes ("Always for this workspace"), opens the app with no
-    press, and does not lift Stop; otherwise a stopped agent could undo it by asking. A session ended any other way leaves nothing
-    held: no ask in the air, no timer, the app's logs let go, the bar cleared, and an action still waiting answered not done.
+    serve-emu or adb said why an action failed, that is not passed on (it can name paths on this Mac). So what a workspace learns of
+    the Mac is what is on the emulator's screen while its own app is in front, and the emulator's screen size.
+  - *What the person sees, and Stop.* From the first action the bar says "<name> in <workspace> is driving" with **Stop**, until the
+    session ends; the name is the workspace's own word, set as text, cut, and not one that begins as Oerba's or the system's. Stop ends
+    the session and answers the action waiting "the person pressed Stop"; an action already on the emulator when it was pressed may
+    still finish. It starts none for that workspace until its app is opened on a device again, once that has opened, by the person's press
+    or the Open or Always of a request's question. The hold is kept in `devices.json` beside the standing yes, written only by the
+    person's Stop and so kept across a restart of the app. The workspace's own request to open, with a standing yes, opens the app
+    with no press and does not lift Stop; otherwise a stopped agent could undo it by asking. A session ended any other way leaves
+    nothing held: no ask in the air, no timer, the app's logs let go, the bar cleared, and an action still waiting answered not done.
   - *The driving port is no dev server.* It is kept out of every list a forward or a page is chosen from, and the relay refuses a
     forward of it, for the reason the asking port is.
   - *What it does not guard against.* Any program in the workspace can ask for the driving port and answer for it; the workspace is
-    the unit the person says yes to. Within the list, an agent can do on the emulator what a person using the app could: tap
-    anything in the app, type into any field of it (a password the person left there, among them), and read its screen. It cannot
-    install, open another app, change a setting or reach a file, but the app it drives is itself the workspace's code, which can do
-    what *the emulator is no wall between a workspace's code and the person's network* (above) says. And Expo Go's activity that shows
-    a project was taken from Expo's own source, so that a release of Expo Go that renames it would stop the agent's actions with "the
-    app is not in front", never let one through by mistake.
+    the unit the person says yes to. Within the list, an agent can do on the emulator what a person using the app could: tap anything
+    in the app, type into any field of it (a password the person left there, among them), and read its screen. It has no tool to
+    install, to open another app, to change a setting or to reach a file, no home, recents or power key, and no way to name another
+    device. But a tap can follow a link inside the app, which may open another app or a browser, after which every action is refused
+    until the app is in front again; and on an emulator with a three-button navigation bar a tap on its Home button is possible, and
+    is then stopped the same way. The app it drives is itself the workspace's code, which can do what *the emulator is no wall between a
+    workspace's code and the person's network* (above) says. Expo Go's project activity was taken from Expo's own source; a release that
+    renames it would stop the agent's actions, never let one through by mistake.
 - **Build in Dev Panel, a workspace's Swift app** (0.13.0; `src/present/swift.ts`, the rules; `src/sim/swiftbuild.ts`, the copy and the
   build; the press and its watch in `src/present/presence.ts`). A workspace's `lab ios` serves one Xcode project's files on the *Swift
   port*, 17358, inside the workspace; this app reads them at that port's door and builds them on this Mac, and the workspace never

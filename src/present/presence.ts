@@ -244,9 +244,6 @@ export class Presence {
   /** The driving session (0.14.0; src/present/session.ts), if one runs: only for the workspace whose app the panel shows on an Android
       emulator. One at a time, as the panel shows one app. */
   private drive: { key: string; session: DriveSession } | null = null;
-  /** The workspaces whose agent the person stopped, by wsKey: none drives again until the person has its app opened on a device again
-      (a press, or the Open of a question it asked), which lets it go. A standing yes opening it by itself does not. In memory only. */
-  private readonly driveHeld = new Set<string>();
   /** How a workspace's driving port is asked and answered: at its own door, as the person, by Deps' fetch, with no redirects, 25 seconds
       for a `/next` and MAX_DRIVE_BYTES of it, and 10 seconds for a `/done`. Replaced only by the self-test. */
   driveIo: DriveIo = {
@@ -424,7 +421,8 @@ export class Presence {
       the person can see it. Null otherwise, and never for iOS or a Swift app. */
   private drivable(): { owner: string; name: string; remote: number; udid: string } | null {
     const panel = this.d.panel;
-    if (!panel?.isOpen() || !panel.seen()) return null;
+    // On the Android tab: the Browser tab's bar shows neither who drives nor Stop.
+    if (!panel?.isOpen() || !panel.seen() || panel.tab() !== "android") return null;
     const ctx = panel.context();
     const dev = panel.device();
     if (ctx === null || dev === null || !METRO_PORTS.includes(ctx.remote) || avdOf(dev.udid) === null) return null;
@@ -450,17 +448,20 @@ export class Presence {
     const panel = this.d.panel;
     if (t === null || !panel) return;
     const key = wsKey(t.owner, t.name);
-    if (!listed.has(key) || this.driveHeld.has(key)) return;
+    if (!listed.has(key) || this.d.memory.isStopped(t.owner, t.name)) return;
     // The panel must still show this very app, on this very emulator, for the session to go on.
     const same = (): boolean => { const c = this.drivable(); return c !== null && c.udid === t.udid && c.remote === t.remote && wsKey(c.owner, c.name) === key; };
     const session: DriveSession = new DriveSession({
       owner: t.owner, name: t.name, io: this.driveIo, showing: same,
-      act: (a, signal) => panel.act(a, signal), scale: (png) => scaleShot(png), driving: (by) => panel.driving(by), watch: (on) => panel.watch(on),
-      ended: (_why, byStop) => { if (this.drive?.session === session) this.drive = null; if (byStop) this.driveHeld.add(key); },
+      act: (a, signal) => panel.act(a, signal), scale: (png) => scaleShot(png), driving: (by) => panel.driving(by === null ? null : clean(`${by} in ${t.name}`, 90)), watch: (on) => panel.watch(on),
+      ended: (_why, byStop) => { if (this.drive?.session === session) this.drive = null; if (byStop) this.d.memory.stop(t.owner, t.name); },
       ...(this.driveTimings ? { timings: this.driveTimings } : {}),
     });
     this.drive = { key, session };
   }
+
+  /** Whether the person's Stop holds that workspace off (the self-test reads it). */
+  d_stopped(owner: string, name: string): boolean { return this.d.memory.isStopped(owner, name); }
 
   /** The bar's Stop: the session ends, the waiting action is answered so, and the workspace is held off until its app is opened again. */
   stopDriving(): void { this.drive?.session.stop(); }
@@ -609,9 +610,6 @@ export class Presence {
       number the forward took, and says in one notification what it did. A press while one is running is ignored. Only the menu calls it. */
   async openInSimulator(owner: string, name: string, port: number, udid: string | null = null, opts: { platform?: Platform; granted?: boolean } = {}): Promise<OpenResult> {
     if (!METRO_PORTS.includes(port)) return { kind: "failed", why: `${port} is not Metro's port` };
-    // The app opened on a device again, by the person's press or the Open of a question, lets a workspace the person stopped drive again
-    // (0.14.0). A standing yes opening it for the workspace's own request (granted false) is no one's press, and does not.
-    if (opts.granted !== false) this.driveHeld.delete(wsKey(owner, name));
     const route = workspaceRoute(owner, name) ?? "#/";
     const say = (title: string, body: string): void => {
       for (const item of this.limiter.admit([{ title: clean(title, 60), body: clean(body, 200), route }], Date.now())) sink.show(item, () => this.d.openRoute(item.route));
@@ -691,7 +689,11 @@ export class Presence {
       }
       return outcome.kind === "opened" ? { kind: "opened", device: clean(outcome.name, 60) || "iPhone" } : { kind: "failed", why: words.title };
     });
-    return ran.ran ? ran.value : { kind: "busy" };
+    const result: OpenResult = ran.ran ? ran.value : { kind: "busy" };
+    // The app opened on a device again, by the person's press or the Open of a question, lets a workspace the person stopped drive again
+    // (0.14.0), once it has opened. A standing yes opening it for the workspace's own request (granted false) is no one's press.
+    if (result.kind === "opened" && opts.granted !== false) this.d.memory.release(owner, name);
+    return result;
   }
 
   /** An Android press (0.10.0), within the simulator press: the emulator ready, its localhost the forward's, Expo Go put in where it

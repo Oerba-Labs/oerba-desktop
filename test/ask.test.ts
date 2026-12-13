@@ -32,7 +32,7 @@ test("a request of version 1's shape is read, and nothing else is", () => {
 
 test("who asks is a plain name of at most 30 characters, or An agent", () => {
   for (const ok of ["OpenCode", "Claude Code", "my-agent_2.0", "A", "x".repeat(30)]) assert.equal(byName(ok), ok);
-  for (const bad of ["", " OpenCode", "OpenCode ", "Open  Code", "x".repeat(31), "Oerba\nsays", "<b>x</b>", "Ünicode", 7, null, "a‮b", "-dash"]) assert.equal(byName(bad), "An agent", String(bad));
+  for (const bad of ["", " OpenCode", "OpenCode ", "Open  Code", "x".repeat(31), "Oerba\nsays", "<b>x</b>", "Ünicode", 7, null, "a‮b", "-dash", "Oerba", "oerba says", "OERBA Desktop", "macOS", "MacOS update", "Apple", "apple-care"]) assert.equal(byName(bad), "An agent", String(bad));
   assert.equal(parseAsk({ ...good, by: "Evil\u0007Bell" })?.by, "An agent");
 });
 

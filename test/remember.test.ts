@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DeviceMemory, MAX_REMEMBERED, parseAllowed, parsePanelDevice, parsePlatformDevices, parseRemembered, serialiseRemembered, workspaceKey } from "../src/sim/remember";
+import { DeviceMemory, MAX_REMEMBERED, parseAllowed, parsePanelDevice, parsePlatformDevices, parseRemembered, parseStopped, serialiseRemembered, workspaceKey } from "../src/sim/remember";
 
 const A = "265CBECB-2CF9-4E96-A149-C2CAEFC1AE27";
 const B = "1ABFBD1E-2DB7-4466-827C-5D6B2FC49AC9";
@@ -133,4 +133,28 @@ test("each platform's tab keeps the device it last showed (0.11.0), held to its 
   assert.deepEqual(parsePlatformDevices(JSON.stringify({ panel: { udid: "avd:Pixel_9", name: "Pixel 9" } })), { ios: null, android: { udid: "avd:Pixel_9", name: "Pixel 9" } });
   assert.deepEqual(parsePlatformDevices(JSON.stringify({ panel: { udid: B, name: "iPhone 16" }, platforms: { ios: { udid: A, name: "iPhone 17 Pro" } } })), { ios: { udid: A, name: "iPhone 17 Pro" }, android: null });
   for (const junk of ["", "not json", "null", '{"platforms":[]}']) assert.deepEqual(parsePlatformDevices(junk), { ios: null, android: null }, junk);
+});
+
+test("a Stop is kept in the file beside the yes, and let go only by release", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "oerba-remember-"));
+  const file = path.join(dir, "devices.json");
+  try {
+    const a = new DeviceMemory(file);
+    assert.equal(a.isStopped("alice", "demo"), false);
+    a.stop("Alice", "demo");
+    assert.equal(a.isStopped("alice", "Demo"), true);
+    // A restart of the app keeps it.
+    const b = new DeviceMemory(file);
+    assert.equal(b.isStopped("alice", "demo"), true);
+    assert.equal(b.isStopped("bob", "demo"), false);
+    b.allow("alice", "demo");
+    assert.equal(new DeviceMemory(file).isStopped("alice", "demo"), true, "another write does not lose it");
+    b.forgetAllowed();
+    assert.equal(new DeviceMemory(file).isStopped("alice", "demo"), true, "forgetting the yes is not lifting the Stop");
+    b.release("alice", "demo");
+    assert.equal(new DeviceMemory(file).isStopped("alice", "demo"), false);
+    // What is read from the file is held to the key's shape.
+    assert.deepEqual(parseStopped(JSON.stringify({ stopped: ["alice/demo", "../x", 5, "A/b"] })), ["alice/demo"]);
+    assert.deepEqual(parseStopped("not json"), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

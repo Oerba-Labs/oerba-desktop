@@ -17,6 +17,7 @@
    own channel, this process asks serve-emu's router in-process, with the token it holds, and answers by the same channel. The token never
    leaves this process for that, and no route of the front's own is added, so no page, and nothing on the network, can ask for it. */
 
+import { execFile } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
@@ -25,7 +26,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { avdLabel } from "./android";
 import { configurePage, cookieToken, deviceList, oneDevice, frontArgs, frontOrigin, hostOk, isClientFile, readCommand, route, sameOrigin, socketRoute, tokenCookie, type FrontMessage } from "./emu-rules";
-import { emuRequest, EXPO_GO, foregroundVerdict, isPng, logEventLines, LogKeeper, NOT_IN_FRONT, refusal, SseReader, type DriveAction } from "../present/drive";
+import { devicePath, emuRequest, FOCUS_COMMAND, focusVerdict, foregroundVerdict, FOREGROUND_PATH, isPng, LOGCAT_PATH, logEventLines, LogKeeper, NOT_IN_FRONT, refusal, SCREENSHOT_PATH, SseReader, STEP_MS, type DriveAction } from "../present/drive";
 
 /** scrcpy's server, which serve-emu pushes to the device: the release serve-emu pins, as GitHub gives its size and digest. */
 export const SCRCPY = { file: "scrcpy-server-v4.0", size: 732_226, sha256: "84924bd564a1eb6089c872c7521f968058977f91f5ff02514a8c74aff3210f3a" } as const;
@@ -110,7 +111,8 @@ function toRouter(req: http.IncomingMessage, p: string, search: string): Request
 function inner(method: "GET" | "POST", p: string, body?: object, signal?: AbortSignal): Promise<Response> {
   const headers = new Headers({ authorization: `Bearer ${token}` });
   if (body !== undefined) headers.set("content-type", "application/json");
-  return router.handleRequest(new Request(`${frontOrigin(port)}${p}`, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), ...(signal ? { signal } : {}) }));
+  // Always for the panel's own emulator: see devicePath.
+  return router.handleRequest(new Request(`${frontOrigin(port)}${devicePath(p, serial)}`, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), ...(signal ? { signal } : {}) }));
 }
 
 /** What a thing gives within the time, or null: serve-emu asks adb, which can hang. */
@@ -122,9 +124,13 @@ const within = <T>(work: Promise<T>, ms: number): Promise<T | null> => new Promi
 /** The app's own logs: serve-emu's logcat for Expo Go's package, while a driving session runs, kept by process (LogKeeper). */
 let keeper = new LogKeeper();
 let logs: AbortController | null = null;
+/** Moved by every start and end of a session's logs (so by the person's Stop, which ends the session): an action that began before it is
+    not dispatched after it. */
+let epoch = 0;
 
 /** Starts, or ends, the subscription to the logcat. Always begins again with nothing kept: one session's logs are not the next one's. */
 function watchLogs(on: boolean): void {
+  epoch++;
   logs?.abort();
   logs = null;
   keeper = new LogKeeper();
@@ -136,7 +142,7 @@ function watchLogs(on: boolean): void {
   void (async () => {
     while (!ctl.signal.aborted) {
       try {
-        const r = await inner("GET", `/api/logcat?package=${EXPO_GO}`, undefined, ctl.signal);
+        const r = await inner("GET", LOGCAT_PATH, undefined, ctl.signal);
         if (r.ok && r.body) {
           const reader = r.body.getReader();
           const text = new TextDecoder();
@@ -156,26 +162,43 @@ function watchLogs(on: boolean): void {
 /** What is in front on the emulator, by serve-emu's /api/foreground, as the rule reads it; null where it could not be read. */
 async function foreground(): Promise<{ front: boolean; pid: number | null } | null> {
   return within((async () => {
-    const r = await inner("GET", "/api/foreground");
+    const r = await inner("GET", FOREGROUND_PATH);
     return r.ok ? foregroundVerdict(await r.json()) : null;
-  })(), 12_000);
+  })(), STEP_MS.foreground);
 }
 
-/** Carries out one action, after holding it to the rules again: the swipe's edges, and the app in front. */
+/** Whether the window that has the focus on the panel's emulator is a project of Expo Go, read by a fixed command of this process's own
+    (`adb -s <the panel's serial> shell <FOCUS_COMMAND>`; nothing from the workspace is in it), since serve-emu's foreground read can pass
+    with the notification shade, the lock screen or the volume panel over the app. Anything unreadable is no. */
+function focused(): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      execFile("adb", ["-s", serial, "shell", FOCUS_COMMAND], { timeout: STEP_MS.focus, maxBuffer: 1_000_000, windowsHide: true }, (err, out) => resolve(err === null && focusVerdict(String(out))));
+    } catch { resolve(false); }
+  });
+}
+
+/** Carries out one action, after holding it to the rules again: the swipe's edges, and the app in front by both reads. It is dispatched
+    only if no session ended meanwhile (the epoch), and only early enough that it finishes before the app's own 20 seconds. */
 async function carryOut(a: DriveAction): Promise<{ ok: boolean; why: string; png?: Uint8Array; lines?: string[] }> {
   const no = (why: string): { ok: false; why: string } => ({ ok: false, why });
+  const began = Date.now();
+  const mine = epoch;
   const barred = refusal(a);
   if (barred !== null) return no(barred);
   const front = await foreground();
   if (front === null) return no("Oerba Desktop could not tell what is in front on the emulator");
   if (front.pid !== null) keeper.learn(front.pid);
-  if (!front.front) return no(NOT_IN_FRONT);
+  if (!front.front || !(await focused())) return no(NOT_IN_FRONT);
   if (a.act === "logs") return { ok: true, why: "", lines: keeper.last(a.lines) };
+  // Immediately before anything is dispatched: the session may have ended (Stop), or the checks been too slow for the app still to be waiting.
+  if (epoch !== mine) return no("the session ended before it was done");
+  if (Date.now() - began > STEP_MS.dispatchBy) return no("the emulator was too slow to answer in time");
   if (a.act === "look") {
     const bytes = await within((async () => {
-      const r = await inner("POST", "/api/screenshot");
+      const r = await inner("POST", SCREENSHOT_PATH);
       return r.ok && (r.headers.get("content-type") ?? "").startsWith("image/png") ? new Uint8Array(await r.arrayBuffer()) : null;
-    })(), 15_000);
+    })(), STEP_MS.dispatch);
     return bytes !== null && isPng(bytes) ? { ok: true, why: "", png: bytes } : no("the emulator would not give its screen");
   }
   const req = emuRequest(a);
@@ -184,7 +207,7 @@ async function carryOut(a: DriveAction): Promise<{ ok: boolean; why: string; png
     const r = await inner("POST", req.path, req.body);
     const answer: unknown = await r.json().catch(() => null);
     return r.ok && typeof answer === "object" && answer !== null && (answer as { ok?: unknown }).ok === true;
-  })(), 15_000);
+  })(), STEP_MS.dispatch);
   // serve-emu's own error is not passed on: it can name paths on this Mac.
   return done === true ? { ok: true, why: "" } : no("the emulator did not take it");
 }

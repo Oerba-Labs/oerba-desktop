@@ -168,6 +168,43 @@ export function foregroundVerdict(answer: unknown): { front: boolean; pid: numbe
   return { front: a.activity === PROJECT_ACTIVITY, pid };
 }
 
+/** The fixed command the helper reads the focused window by, itself: nothing from the workspace is in it. serve-emu's own foreground
+    read falls back to `mFocusedApp` when `mCurrentFocus` names no activity (the notification shade, the lock screen, the volume panel),
+    so the app can look in front while a system window is over it; this reads the window that has the focus. */
+export const FOCUS_COMMAND = "dumpsys window | grep mCurrentFocus";
+
+/** Whether the focused window is a project of Expo Go: every `mCurrentFocus=` line of the dump names `host.exp.exponent/` and its
+    project activity. A window with no activity (the shade is `NotificationShade`, the lock screen `StatusBar`), `null`, a line of any
+    other shape, or no line at all, is not. Taken from the format of Android's `dumpsys window` as the source gives it
+    (`mCurrentFocus=Window{1a2b3c u0 host.exp.exponent/host.exp.exponent.experience.ExperienceActivity}`), not yet seen on the
+    owner's emulator: confirmed in their live try, and wrong only in the safe direction, by refusing. */
+export function focusVerdict(dump: string): boolean {
+  const lines = dump.split("\n").map((l) => l.trim()).filter((l) => l.includes("mCurrentFocus="));
+  if (lines.length === 0) return false;
+  return lines.every((l) => {
+    const m = /^mCurrentFocus=Window\{[0-9a-f]+ u[0-9]+ ([A-Za-z0-9_.]+)\/([A-Za-z0-9_.$]+)\}$/.exec(l);
+    if (m === null || m[1] !== EXPO_GO) return false;
+    const activity = m[2]!.startsWith(".") ? `${m[1]}${m[2]}` : m[2];
+    return activity === PROJECT_ACTIVITY;
+  });
+}
+
+/** A path of serve-emu's router for the one emulator the panel shows: `device=<serial>` is on every request the helper makes. Without it
+    serve-emu takes the first online device when its own choice goes offline (a phone on USB, another emulator), and changes its
+    choice; with it, a device that is not connected is an error. */
+export function devicePath(path: string, serial: string): string {
+  return `${path}${path.includes("?") ? "&" : "?"}device=${encodeURIComponent(serial)}`;
+}
+
+/** The paths of serve-emu's router the helper asks besides an action's own (emuRequest): what is in front, the screenshot and the logs. */
+export const FOREGROUND_PATH = "/api/foreground";
+export const SCREENSHOT_PATH = "/api/screenshot";
+export const LOGCAT_PATH = `/api/logcat?package=${EXPO_GO}`;
+
+/** The longest each step of an action may take in the helper, and the latest it may be dispatched after it began: together under the
+    app's 20 seconds, so that an action the app has given up on is never done late. */
+export const STEP_MS = { foreground: 5000, focus: 5000, dispatchBy: 11_000, dispatch: 6000 } as const;
+
 /** The request serve-emu is made, for an action that does something on the device: its route and body, in serve-emu's own words. A
     tap and a swipe are fractions of the screen as read (a swipe's time is `durationMs`), a text is typed, and a key is serve-emu's named
     `back` or its key code. A look and the logs are not requests of this kind (null). */

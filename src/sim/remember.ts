@@ -82,11 +82,23 @@ export function parseAllowed(text: string): string[] {
   return [...out];
 }
 
-export const serialiseRemembered = (m: ReadonlyMap<string, Remembered>, panel: Remembered | null = null, allowed: Iterable<string> = [], platforms: Partial<Record<Platform, Remembered | null>> = {}): string => {
+/** The workspaces whose agent the person stopped from driving (0.14.0), from the file's text, held to the key's shape. */
+export function parseStopped(text: string): string[] {
+  let root: unknown;
+  try { root = JSON.parse(text); } catch { return []; }
+  const list = typeof root === "object" && root !== null ? (root as { stopped?: unknown }).stopped : null;
+  if (!Array.isArray(list)) return [];
+  const out = new Set<string>();
+  for (const k of list.slice(-MAX_REMEMBERED)) if (typeof k === "string" && KEY.test(k) && k.length <= 130) { out.delete(k); out.add(k); }
+  return [...out];
+}
+
+export const serialiseRemembered = (m: ReadonlyMap<string, Remembered>, panel: Remembered | null = null, allowed: Iterable<string> = [], platforms: Partial<Record<Platform, Remembered | null>> = {}, stopped: Iterable<string> = []): string => {
   const ok = [...allowed].slice(-MAX_REMEMBERED);
+  const held = [...stopped].slice(-MAX_REMEMBERED);
   const each: Partial<Record<Platform, Remembered>> = {};
   for (const p of ["ios", "android"] as const) { const r = platforms[p]; if (r) each[p] = { udid: r.udid, name: r.name }; }
-  return `${JSON.stringify({ workspaces: [...m].slice(-MAX_REMEMBERED).map(([key, r]) => ({ key, udid: r.udid, name: r.name })), ...(panel ? { panel: { udid: panel.udid, name: panel.name } } : {}), ...(Object.keys(each).length ? { platforms: each } : {}), ...(ok.length ? { allowed: ok } : {}) }, null, 1)}\n`;
+  return `${JSON.stringify({ workspaces: [...m].slice(-MAX_REMEMBERED).map(([key, r]) => ({ key, udid: r.udid, name: r.name })), ...(panel ? { panel: { udid: panel.udid, name: panel.name } } : {}), ...(Object.keys(each).length ? { platforms: each } : {}), ...(ok.length ? { allowed: ok } : {}), ...(held.length ? { stopped: held } : {}) }, null, 1)}\n`;
 };
 
 export class DeviceMemory {
@@ -94,6 +106,7 @@ export class DeviceMemory {
   private panelDevice: Remembered | null = null;
   private platformDevice: Record<Platform, Remembered | null> = { ios: null, android: null };
   private allowedSet = new Set<string>();
+  private stoppedSet = new Set<string>();
 
   /** `file` null keeps the memory in this process alone (the unit tests). */
   constructor(private readonly file: string | null) {}
@@ -106,6 +119,7 @@ export class DeviceMemory {
     this.panelDevice = parsePanelDevice(text);
     this.platformDevice = parsePlatformDevices(text);
     this.allowedSet = new Set(parseAllowed(text));
+    this.stoppedSet = new Set(parseStopped(text));
     return this.map;
   }
 
@@ -162,6 +176,33 @@ export class DeviceMemory {
     this.save();
   }
 
+  /** Whether the person pressed Stop on this workspace's agent and has not since opened its app on a device themselves (0.14.0). Kept in
+      the file beside the yes, so that a restart of the app does not let a stopped agent drive again. Written only by the person's
+      Stop, and let go only by `release`, which the presence calls for the person's own press or their answer to a question. */
+  isStopped(owner: string, name: string): boolean {
+    const k = workspaceKey(owner, name);
+    this.load();
+    return k !== null && this.stoppedSet.has(k);
+  }
+
+  /** The person's Stop. */
+  stop(owner: string, name: string): void {
+    const k = workspaceKey(owner, name);
+    if (k === null) return;
+    this.load();
+    this.stoppedSet.delete(k);
+    this.stoppedSet.add(k);
+    while (this.stoppedSet.size > MAX_REMEMBERED) this.stoppedSet.delete(this.stoppedSet.values().next().value as string);
+    this.save();
+  }
+
+  /** The person opened the app again: the workspace may drive again. */
+  release(owner: string, name: string): void {
+    const k = workspaceKey(owner, name);
+    this.load();
+    if (k !== null && this.stoppedSet.delete(k)) this.save();
+  }
+
   /** How many workspaces have the person's yes. */
   allowedCount(): number {
     this.load();
@@ -184,7 +225,7 @@ export class DeviceMemory {
     try {
       mkdirSync(path.dirname(this.file), { recursive: true });
       const tmp = `${this.file}.${process.pid}.tmp`;
-      writeFileSync(tmp, serialiseRemembered(this.map, this.panelDevice, this.allowedSet, this.platformDevice), { mode: 0o600 });
+      writeFileSync(tmp, serialiseRemembered(this.map, this.panelDevice, this.allowedSet, this.platformDevice, this.stoppedSet), { mode: 0o600 });
       renameSync(tmp, this.file);
       return true;
     } catch { return false; /* kept in memory */ }

@@ -1143,6 +1143,26 @@ export async function runSelftest(h: Hooks): Promise<void> {
         const quiet = async (): Promise<boolean> => { const n = asks; await presence.refresh(); await sleep(250); return asks === n; };
         // The press that opens the app again finds no Android SDK, and Set up a device checks a Mac with nothing on it, as 4g'' does: no
         // program is run and no disk of this Mac's is read.
+        const SDK = { root: "/nonexistent-selftest-sdk", adb: "/nonexistent-selftest-sdk/platform-tools/adb", emulator: "/nonexistent-selftest-sdk/emulator/emulator" };
+        const realDeps = android.deps;
+        const realExpo = android.expo;
+        const realConsent = consent.ask;
+        android.deps = {
+          env: {}, sleep: async () => undefined, sdk: async () => SDK, start: () => false,
+          run: async (file, args) => {
+            const said = args.join(" ");
+            if (file === SDK.emulator && said === "-list-avds") return { code: 0, stdout: `${AVD}\n` };
+            if (file !== SDK.adb) return { code: 1, stdout: "" };
+            if (said === "devices") return { code: 0, stdout: `List of devices attached\n${SERIAL}\tdevice\n` };
+            if (said === `-s ${SERIAL} emu avd name`) return { code: 0, stdout: `${AVD}\nOK\n` };
+            if (said === `-s ${SERIAL} shell pm list packages host.exp.exponent`) return { code: 0, stdout: "package:host.exp.exponent\n" };
+            if (said === `-s ${SERIAL} shell dumpsys package host.exp.exponent`) return { code: 0, stdout: "    versionName=58.0.6\n" };
+            if (said.startsWith(`-s ${SERIAL} shell am start `)) return { code: 0, stdout: "Starting: Intent { act=android.intent.action.VIEW }\n" };
+            return { code: 0, stdout: "" };
+          },
+        };
+        android.expo = { sdk: async () => 58, install: async () => ({ why: "the self-test installs nothing" }) };
+        consent.ask = async () => true;
         const realRun = simulator.run;
         const realDisk = mac.disk;
         simulator.run = async () => ({ code: 1, stdout: "" });
@@ -1162,11 +1182,11 @@ export async function runSelftest(h: Hooks): Promise<void> {
           act("f1", { act: "look" });
           const look = await answer("f1");
           check("a look is answered with a JPEG at most 540 pixels wide, and its width and height", look["ok"] === true && look["width"] === 540 && look["height"] === 300 && typeof look["image"] === "string" && String(look["image"]).startsWith("/9j/"), JSON.stringify({ ...look, image: String(look["image"]).slice(0, 8) }));
-          check("  and from that first action the bar says who is driving, with Stop", panel.status.driving === "OpenCode");
+          check("  and from that first action the bar says who is driving, with Stop", panel.status.driving === "OpenCode in demo");
           const bar = await until("the panel's bar", () => newestBar());
-          const said = await until("the bar's words", async () => ((await bar.executeJavaScript("document.getElementById('drivingby').textContent")) === "OpenCode is driving" ? true : null), 5000).catch(() => false);
+          const said = await until("the bar's words", async () => ((await bar.executeJavaScript("document.getElementById('drivingby').textContent")) === "OpenCode in demo is driving" ? true : null), 5000).catch(() => false);
           const stopShown = await bar.executeJavaScript("document.getElementById('stopdrive').getBoundingClientRect().width > 0 && document.getElementById('stopdrive').textContent === 'Stop'");
-          check("  in the bar's own page: \"OpenCode is driving\", and a Stop that can be pressed", said === true && stopShown === true, `${String(said)} ${String(stopShown)}`);
+          check("  in the bar's own page: \"OpenCode in demo is driving\", and a Stop that can be pressed", said === true && stopShown === true, `${String(said)} ${String(stopShown)}`);
 
           const before = acted.length;
           act("f2", { act: "install" });
@@ -1194,17 +1214,26 @@ export async function runSelftest(h: Hooks): Promise<void> {
           check("  and the late answer of the helper was not sent", done.filter((d) => d["id"] === "00000000000000e1").length === 1);
 
           // Opened again: a standing yes is not a press, a press (or a question's Open) is.
-          await presence.openInSimulator("alice", "demo", 8081, null, { platform: "android", granted: false });
-          panel.hideSetup();
+          const quietOpen = await presence.openInSimulator("alice", "demo", 8081, null, { platform: "android", granted: false });
           await at();
-          check("the app opened again by a standing yes alone does not let the workspace drive again", await quiet());
-          await presence.openInSimulator("alice", "demo", 8081, null, { platform: "android", granted: true });
-          panel.hideSetup();
+          check("the app opened again by a standing yes alone does not let the workspace drive again", quietOpen.kind === "opened" && presence.d_stopped("alice", "demo") && await quiet(), JSON.stringify(quietOpen));
+          const pressed = await presence.openInSimulator("alice", "demo", 8081, null, { platform: "android", granted: true });
+          check("  and the hold is lifted only once a press or an answered question has opened it", pressed.kind === "opened" && !presence.d_stopped("alice", "demo"), JSON.stringify(pressed));
           await at();
           const n1 = asks;
           await presence.refresh();
           await until("a new session's ask", () => (asks > n1 ? true : null));
           check("  and opened again by a press or an answered question, it may", watched.at(-1) === true);
+
+          // The Browser tab shows neither who drives nor Stop: leaving the Android tab ends the session, coming back starts one.
+          panel.setTab("browser", true);
+          await until("the session to end", () => (watched.at(-1) === false ? true : null));
+          check("a session ends when the panel is on the Browser tab, where its bar cannot show who drives or Stop", watched.at(-1) === false && panel.status.driving === null);
+          panel.setTab("android", true);
+          const nb = asks;
+          await presence.refresh();
+          await until("a session's ask", () => (asks > nb ? true : null));
+          check("  and starts again when the person comes back to the Android tab", watched.at(-1) === true);
 
           // The port leaves the list.
           ports = [3000, 8081];
@@ -1235,6 +1264,9 @@ export async function runSelftest(h: Hooks): Promise<void> {
           await sleep(250);
           check("  and when the panel closes, which leaves nothing asking", watched.at(-1) === false && asks === n4, `${asks} ${n4}`);
         } finally {
+          android.deps = realDeps;
+          android.expo = realExpo;
+          consent.ask = realConsent;
           simulator.run = realRun;
           mac.disk = realDisk;
           presence.driveIo = realIo;

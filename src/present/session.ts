@@ -49,9 +49,13 @@ export class DriveSession {
   private by: string | null = null;
   private waiting: string | null = null;
   private fails = 0;
+  /** The last 16 actions answered, by id, with the body each was answered with: the workspace serves a waiting action to every ask until it
+      is answered, so one served again (our answer did not arrive) is answered again with the same body, and never done twice. */
+  private readonly answered = new Map<string, string>();
   private readonly rate = new RateWindow();
   private readonly timer: ReturnType<typeof setInterval>;
   private wake: (() => void) | null = null;
+  private lastNotDone = false;
   private readonly t: { showingMs: number; idleMs: number; failMs: number };
   /** Resolves once the loop has ended: for a test to wait on. */
   readonly finished: Promise<void>;
@@ -105,20 +109,29 @@ export class DriveSession {
       this.fails = 0;
       if (r.kind === "none") { await this.pause(this.t.idleMs); continue; }
       await this.one(r.body);
+      // As after nothing waiting: a refused or malformed action, or an answer served again, does not make a hot loop of asks.
+      if (this.lastNotDone && !this.over) await this.pause(this.t.idleMs);
     }
   }
 
   /** One action read: decided, done, and answered, unless the session ended meanwhile (end() answered it). One whose id cannot be read
       is not answered: there is nothing to answer it by. */
   private async one(body: Record<string, unknown>): Promise<void> {
+    this.lastNotDone = true;
     const id = driveId(body);
     if (id === null) return;
+    const before = this.answered.get(id);
+    if (before !== undefined) { await this.d.io.done(this.d.owner, this.d.name, before).catch(() => false); return; }
     this.waiting = id;
     const out = await this.decide(body).catch((): Outcome => ({ ok: false, why: "Oerba Desktop could not do that" }));
     // An action given up when the session ended was answered then (end()); this one's answer is not sent.
     if (this.over) return;
     this.waiting = null;
-    await this.d.io.done(this.d.owner, this.d.name, doneBody(id, out)).catch(() => false);
+    this.lastNotDone = !out.ok;
+    const text = doneBody(id, out);
+    this.answered.set(id, text);
+    if (this.answered.size > 16) this.answered.delete(this.answered.keys().next().value as string);
+    await this.d.io.done(this.d.owner, this.d.name, text).catch(() => false);
   }
 
   private async decide(body: Record<string, unknown>): Promise<Outcome> {

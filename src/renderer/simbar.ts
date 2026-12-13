@@ -73,7 +73,7 @@ function draw(raw: unknown): void {
   const said = typeof s.status === "string" ? s.status : "";
   // A workspace's agent driving the app (0.14.0): who, from the first action, with Stop, in the place of the app's name and the status.
   // The name is the main process's, a plain one of at most 30 characters, and only ever set as text.
-  const driving = tab === "android" && typeof s.driving === "string" && s.driving !== "" ? s.driving.slice(0, 30) : null;
+  const driving = tab === "android" && typeof s.driving === "string" && s.driving !== "" ? s.driving.slice(0, 90) : null;
   document.querySelector("header")?.classList.toggle("driven", driving !== null);
   el("drivingby").textContent = driving === null ? "" : `${driving} is driving`;
   el("status").textContent = said.slice(0, 120);

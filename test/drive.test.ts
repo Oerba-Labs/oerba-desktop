@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  DRIVE_KEYS, DRIVE_PORT, doneBody, driveId, driveUrl, EDGE, emuRequest, EXPO_GO, foregroundVerdict, isPng, KEEP_LOG_LINES, linePid, logEventLines, LogKeeper,
+  devicePath, DRIVE_KEYS, DRIVE_PORT, doneBody, FOCUS_COMMAND, focusVerdict, FOREGROUND_PATH, LOGCAT_PATH, SCREENSHOT_PATH, STEP_MS, driveId, driveUrl, EDGE, emuRequest, EXPO_GO, foregroundVerdict, isPng, KEEP_LOG_LINES, linePid, logEventLines, LogKeeper,
   MAX_ACTIONS_A_SECOND, MAX_DONE_BYTES, MAX_DRIVE_BYTES, NOT_IN_FRONT, parseDrive, plain, PROJECT_ACTIVITY, RateWindow, refusal, SseReader, wire, type DriveAction,
 } from "../src/present/drive";
 import { parsePorts, TOOL_PORTS } from "../src/present/ports";
@@ -326,7 +326,7 @@ test("the app reads from the helper only how an action came out, in its shape", 
 // ---- a session, against stand-ins --------------------------------------------------------------------------------------------
 
 /** A session whose workspace says the actions it is given, one after another, then nothing; whose helper does what a stand-in does. */
-function rig(script: (Record<string, unknown> | "none" | "fail")[], opts: { showing?: () => boolean; act?: SessionDeps["act"]; now?: () => number } = {}) {
+function rig(script: (Record<string, unknown> | "none" | "fail")[], opts: { showing?: () => boolean; act?: SessionDeps["act"]; now?: () => number; idleMs?: number } = {}) {
   const log: string[] = [];
   const done: Record<string, unknown>[] = [];
   const ended: string[] = [];
@@ -352,7 +352,7 @@ function rig(script: (Record<string, unknown> | "none" | "fail")[], opts: { show
     watch: (on) => { watching = on; },
     ended: (why, stopped) => { ended.push(`${why}|${stopped}`); },
     ...(opts.now ? { now: opts.now } : {}),
-    timings: { showingMs: 20, idleMs: 1, failMs: 1 },
+    timings: { showingMs: 20, idleMs: opts.idleMs ?? 1, failMs: 1 },
   });
   return { session, log, done, ended, get driving() { return driving; }, get watching() { return watching; }, get asks() { return asks; } };
 }
@@ -473,4 +473,50 @@ test("a session ends when the panel stops showing the app, answering what waits,
   await gone.session.finished;
   assert.deepEqual(gone.ended, ["its driving port is no longer listening|false"]);
   assert.equal(gone.watching, false);
+});
+
+// ---- the panel's own emulator, and the window with the focus -----------------------------------------------------------------
+
+test("every request the helper makes of serve-emu names the panel's own emulator, so that none falls to another device", () => {
+  const paths = [FOREGROUND_PATH, SCREENSHOT_PATH, LOGCAT_PATH];
+  for (const k of ["tap", "swipe", "type", "key"]) paths.push(emuRequest(parseDrive(acts[k]!)!)!.path);
+  assert.equal(paths.length, 7, "foreground, screenshot, logcat, tap, swipe, text, key");
+  for (const p of paths) {
+    const url = new URL(devicePath(p, "emulator-5554"), "http://front.invalid");
+    assert.deepEqual(url.searchParams.getAll("device"), ["emulator-5554"], p);
+  }
+  assert.equal(devicePath("/api/tap", "emulator-5554"), "/api/tap?device=emulator-5554");
+  assert.equal(devicePath("/api/logcat?package=host.exp.exponent", "emulator-5554"), "/api/logcat?package=host.exp.exponent&device=emulator-5554");
+});
+
+test("an action is done only with the window that has the focus a project of Expo Go, and anything else, unreadable included, refuses", () => {
+  const line = (w: string): string => `  mCurrentFocus=Window{1a2b3c u0 ${w}}\n`;
+  assert.equal(FOCUS_COMMAND, "dumpsys window | grep mCurrentFocus");
+  assert.equal(focusVerdict(line(`host.exp.exponent/${PROJECT_ACTIVITY}`)), true);
+  assert.equal(focusVerdict(line("host.exp.exponent/.experience.ExperienceActivity")), true);
+  for (const w of ["NotificationShade", "StatusBar", "VolumePanel", "host.exp.exponent/host.exp.exponent.experience.HomeActivity", "com.other/host.exp.exponent.experience.ExperienceActivity", "host.exp.exponentx/host.exp.exponent.experience.ExperienceActivity", "Application Not Responding: host.exp.exponent"]) assert.equal(focusVerdict(line(w)), false, w);
+  assert.equal(focusVerdict("  mCurrentFocus=null\n"), false);
+  assert.equal(focusVerdict(""), false);
+  assert.equal(focusVerdict("error: device offline"), false);
+  assert.equal(focusVerdict(line(`host.exp.exponent/${PROJECT_ACTIVITY}`) + line("NotificationShade")), false, "every focus line must be the project's");
+  assert.ok(STEP_MS.dispatchBy + STEP_MS.dispatch < 20_000, "an action the app has given up on is never done late");
+  assert.ok(STEP_MS.foreground + STEP_MS.focus <= STEP_MS.dispatchBy);
+});
+
+test("an action served again is answered again with the same body and not done twice, and a refused one waits before the next ask", async () => {
+  const same = { ...acts["tap"]! };
+  const r = rig([same, same, { ...acts["tap"]!, x: 1, id: "aaaaaaaaaaaaaaaa" }, same]);
+  await until("four answers", () => r.done.length === 4);
+  assert.deepEqual(r.log, ["tap"], "done once");
+  assert.deepEqual(r.done[1], r.done[0]);
+  assert.deepEqual(r.done[3], r.done[0]);
+  assert.equal(r.done[2]!["ok"], false);
+  r.session.stop();
+  await r.session.finished;
+  // Idle pause after a refusal: with a pause of 80 ms, five refused actions do not come back in the time two would.
+  const slow = rig(Array.from({ length: 5 }, (_, i) => ({ ...acts["tap"]!, x: 1, id: i.toString(16).padStart(16, "0") })), { idleMs: 80 });
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.ok(slow.done.length <= 3, String(slow.done.length));
+  slow.session.stop();
+  await slow.session.finished;
 });
