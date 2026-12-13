@@ -12,6 +12,8 @@ import { app, utilityProcess, type UtilityProcess } from "electron";
 import http from "node:http";
 import path from "node:path";
 import { readyLine, serveSimArgs, serveSimEnv } from "./serve";
+import type { Acted } from "./emu-rules";
+import type { DriveAction } from "../present/drive";
 
 /** How long a start may take: a simulator that has just booted can take a minute before serve-sim's capture is ready. */
 const START_MS = 120_000;
@@ -48,6 +50,10 @@ export interface SimServing {
   /** Starts it for a device: a simulator's UUID, or an emulator's id with the serial it runs as (src/sim/emu-server.ts). */
   start(udid: string, serial?: string): Promise<Started>;
   stop(): Promise<void>;
+  /** The Android helper's alone (0.14.0; src/sim/emu-server.ts): carry out one action a workspace's agent asked for and say how it
+      came out (null: not within the time), and keep the app's logs while a driving session runs. serve-sim has neither. */
+  act?(action: DriveAction, timeoutMs?: number, signal?: AbortSignal): Promise<Acted | null>;
+  watch?(on: boolean): void;
   /** Called when serve-sim stopped by itself after it had started (not by stop()): the panel then drops its preview. */
   onGone?: () => void;
 }

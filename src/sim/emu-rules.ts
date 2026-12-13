@@ -6,6 +6,7 @@
    emulator the panel shows, and refuses the rest. Pure: nothing here listens or runs anything, so a test can read every decision. */
 
 import { isAvdName, isEmulatorSerial } from "./android";
+import { isPng, MAX_LOG_CHARS, MAX_LOG_LINES, parseDrive, plain, type DriveAction } from "../present/drive";
 
 /** serve-emu's routes the page may reach, under /vendor/serve-emu, and the methods for each. Every other route of serve-emu's is
     refused: among them an app's icon (/api/apps/icon, which pulls the app's APK from the device and unpacks it on
@@ -146,8 +147,34 @@ export function deviceList(serial: string, name: string): { simulators: never[];
   return { simulators: [], emulators: [{ id: serial, name, version: "Android", platform: "android", booted: true, physical: false, supported: true, model: null, deviceModel: null }], errors: [] };
 }
 
-/** What the helper tells the app: its port and token once it listens, a route it refused (for the self-test), or why it stopped. */
-export type FrontMessage = { type: "ready"; port: number; token: string } | { type: "refused"; what: string } | { type: "failed"; why: string };
+/** What a driving action came to in the helper (0.14.0): which command it answers, whether it was done, a sentence either way, and for a
+    look serve-emu's own PNG (the app scales it), for the logs their lines. */
+export interface Acted { n: number; ok: boolean; why: string; png?: Uint8Array; lines?: string[] }
+
+/** What the helper tells the app: its port and token once it listens, a route it refused (for the self-test), why it stopped, or how
+    an action it was given came out. */
+export type FrontMessage = { type: "ready"; port: number; token: string } | { type: "refused"; what: string } | { type: "failed"; why: string } | ({ type: "acted" } & Acted);
+
+/** What the app tells the helper (0.14.0): to stop; to keep, or let go, the app's logs while a driving session runs; or to carry out one
+    action a workspace asked for, which `n` is answered by. The action is the app's own reading of what the workspace said, and the
+    helper holds it to the same shape again, so that nothing reaches the emulator that the contract does not name. */
+export type FrontCommand = { type: "stop" } | { type: "watch"; on: boolean } | { type: "act"; n: number; action: DriveAction };
+
+const exactKeys = (o: Record<string, unknown>, required: readonly string[], optional: readonly string[]): boolean =>
+  required.every((k) => k in o) && Object.keys(o).every((k) => required.includes(k) || optional.includes(k));
+
+/** A command from the app, held to its shape; null for anything else. */
+export function readCommand(m: unknown): FrontCommand | null {
+  if (typeof m !== "object" || m === null) return null;
+  const o = m as Record<string, unknown>;
+  if (o["type"] === "stop" && exactKeys(o, ["type"], [])) return { type: "stop" };
+  if (o["type"] === "watch" && exactKeys(o, ["type", "on"], []) && typeof o["on"] === "boolean") return { type: "watch", on: o["on"] };
+  if (o["type"] === "act" && exactKeys(o, ["type", "n", "action"], []) && typeof o["n"] === "number" && Number.isInteger(o["n"]) && o["n"] >= 1 && o["n"] <= 2_147_483_647) {
+    const a = typeof o["action"] === "object" && o["action"] !== null ? parseDrive(o["action"] as Record<string, unknown>) : null;
+    return a === null ? null : { type: "act", n: o["n"], action: a };
+  }
+  return null;
+}
 
 /** A message from the helper, held to its shape; null for anything else. */
 export function readMessage(m: unknown): FrontMessage | null {
@@ -156,5 +183,15 @@ export function readMessage(m: unknown): FrontMessage | null {
   if (o["type"] === "ready" && typeof o["port"] === "number" && Number.isInteger(o["port"]) && o["port"] >= 1024 && o["port"] <= 65535 && isToken(o["token"])) return { type: "ready", port: o["port"], token: o["token"] };
   if (o["type"] === "refused" && typeof o["what"] === "string") return { type: "refused", what: o["what"].replace(/[^A-Za-z0-9/ _.-]/g, "").slice(0, 80) };
   if (o["type"] === "failed" && typeof o["why"] === "string") return { type: "failed", why: o["why"].replace(/[^A-Za-z0-9 ,.'-]/g, "").slice(0, 120) };
+  if (o["type"] === "acted" && exactKeys(o, ["type", "n", "ok", "why"], ["png", "lines"]) && typeof o["n"] === "number" && Number.isInteger(o["n"]) && o["n"] >= 1 && o["n"] <= 2_147_483_647 && typeof o["ok"] === "boolean" && typeof o["why"] === "string") {
+    const r: Acted = { n: o["n"], ok: o["ok"], why: plain(o["why"], 200) };
+    if ("png" in o) { if (!isPng(o["png"])) return null; r.png = o["png"]; }
+    if ("lines" in o) {
+      const l = o["lines"];
+      if (!Array.isArray(l) || l.length > MAX_LOG_LINES || !l.every((x) => typeof x === "string")) return null;
+      r.lines = (l as string[]).map((x) => plain(x, MAX_LOG_CHARS));
+    }
+    return { type: "acted", ...r };
+  }
   return null;
 }

@@ -5,6 +5,7 @@ import { Forward, LIMITS } from "./forward";
 import { upstreamName, type Upstream } from "./rules";
 import { isStarted } from "../present/now";
 import { ASK_PORT } from "../present/ask";
+import { DRIVE_PORT } from "../present/drive";
 import { SWIFT_PORT } from "../sim/decide";
 
 export interface ForwardInfo { id: string; owner: string; name: string; remote: number; local: number }
@@ -46,6 +47,9 @@ export class RelayManager {
     if (remote === ASK_PORT) return { why: "it is the port a workspace asks this app on, not a dev server" };
     // 0.13.0: a workspace's Swift project is served there to this app alone; a forward would hand its files to any page on this Mac.
     if (remote === SWIFT_PORT) return { why: "it is the port a workspace serves its Swift project to this app on, not a dev server" };
+    // 0.14.0: a workspace's agent is asked for its next action there, by this app alone; a forward would let a page on this Mac read
+    // what the agent asks, and answer in the person's place.
+    if (remote === DRIVE_PORT) return { why: "it is the port a workspace's agent is driven through by this app, not a dev server" };
     const id = forwardId(owner, name, remote);
     const have = this.running.get(id);
     if (have) return { info: have.info, fresh: false };

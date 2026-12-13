@@ -11,7 +11,11 @@
    helper stops if it is not that. serve-emu's own code to fetch that server, and its update check, are carried but never reached: the
    server is where serve-emu looks, the variable that would move its address is never in the environment the app builds
    (src/sim/android-run.ts, androidEnv), and the router never calls the check. Started with words of the app's own (the serial and
-   the AVD's name) and an environment the app built (src/sim/emu-server.ts). */
+   the AVD's name) and an environment the app built (src/sim/emu-server.ts).
+
+   Since 0.14.0 it also carries out what a workspace's agent asks (src/present/drive.ts): the app sends a command by the utility process's
+   own channel, this process asks serve-emu's router in-process, with the token it holds, and answers by the same channel. The token never
+   leaves this process for that, and no route of the front's own is added, so no page, and nothing on the network, can ask for it. */
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -20,7 +24,8 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { avdLabel } from "./android";
-import { configurePage, cookieToken, deviceList, oneDevice, frontArgs, frontOrigin, hostOk, isClientFile, route, sameOrigin, socketRoute, tokenCookie, type FrontMessage } from "./emu-rules";
+import { configurePage, cookieToken, deviceList, oneDevice, frontArgs, frontOrigin, hostOk, isClientFile, readCommand, route, sameOrigin, socketRoute, tokenCookie, type FrontMessage } from "./emu-rules";
+import { emuRequest, EXPO_GO, foregroundVerdict, isPng, logEventLines, LogKeeper, NOT_IN_FRONT, refusal, SseReader, type DriveAction } from "../present/drive";
 
 /** scrcpy's server, which serve-emu pushes to the device: the release serve-emu pins, as GitHub gives its size and digest. */
 export const SCRCPY = { file: "scrcpy-server-v4.0", size: 732_226, sha256: "84924bd564a1eb6089c872c7521f968058977f91f5ff02514a8c74aff3210f3a" } as const;
@@ -97,6 +102,91 @@ function toRouter(req: http.IncomingMessage, p: string, search: string): Request
   const method = req.method ?? "GET";
   const body = method === "GET" || method === "HEAD" ? undefined : (Readable.toWeb(req) as unknown as ReadableStream);
   return new Request(`${frontOrigin(port)}${p}${search}`, { method, headers, ...(body ? { body, duplex: "half" } : {}) } as RequestInit);
+}
+
+/* Driving (0.14.0). The router is asked here, in this process, as the front asks it for the page: the same Request, with the token. */
+
+/** A request for serve-emu's router, made here: a path, with a JSON body if there is one. Nothing of it is a route of the front's own. */
+function inner(method: "GET" | "POST", p: string, body?: object, signal?: AbortSignal): Promise<Response> {
+  const headers = new Headers({ authorization: `Bearer ${token}` });
+  if (body !== undefined) headers.set("content-type", "application/json");
+  return router.handleRequest(new Request(`${frontOrigin(port)}${p}`, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), ...(signal ? { signal } : {}) }));
+}
+
+/** What a thing gives within the time, or null: serve-emu asks adb, which can hang. */
+const within = <T>(work: Promise<T>, ms: number): Promise<T | null> => new Promise((resolve) => {
+  const t = setTimeout(() => resolve(null), ms);
+  work.then((v) => { clearTimeout(t); resolve(v); }, () => { clearTimeout(t); resolve(null); });
+});
+
+/** The app's own logs: serve-emu's logcat for Expo Go's package, while a driving session runs, kept by process (LogKeeper). */
+let keeper = new LogKeeper();
+let logs: AbortController | null = null;
+
+/** Starts, or ends, the subscription to the logcat. Always begins again with nothing kept: one session's logs are not the next one's. */
+function watchLogs(on: boolean): void {
+  logs?.abort();
+  logs = null;
+  keeper = new LogKeeper();
+  if (!on) return;
+  const ctl = new AbortController();
+  logs = ctl;
+  // Expo Go's own process is learned at once, so that its lines are kept from the first.
+  void foreground().then((f) => { if (f?.pid) keeper.learn(f.pid); });
+  void (async () => {
+    while (!ctl.signal.aborted) {
+      try {
+        const r = await inner("GET", `/api/logcat?package=${EXPO_GO}`, undefined, ctl.signal);
+        if (r.ok && r.body) {
+          const reader = r.body.getReader();
+          const text = new TextDecoder();
+          const sse = new SseReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            for (const e of sse.push(text.decode(value, { stream: true }))) if (e.event === "logs") for (const l of logEventLines(e.data)) keeper.add(l);
+          }
+        }
+      } catch { /* aborted, or the stream broke: tried again below */ }
+      if (!ctl.signal.aborted) await new Promise((r) => setTimeout(r, 2000));
+    }
+  })();
+}
+
+/** What is in front on the emulator, by serve-emu's /api/foreground, as the rule reads it; null where it could not be read. */
+async function foreground(): Promise<{ front: boolean; pid: number | null } | null> {
+  return within((async () => {
+    const r = await inner("GET", "/api/foreground");
+    return r.ok ? foregroundVerdict(await r.json()) : null;
+  })(), 12_000);
+}
+
+/** Carries out one action, after holding it to the rules again: the swipe's edges, and the app in front. */
+async function carryOut(a: DriveAction): Promise<{ ok: boolean; why: string; png?: Uint8Array; lines?: string[] }> {
+  const no = (why: string): { ok: false; why: string } => ({ ok: false, why });
+  const barred = refusal(a);
+  if (barred !== null) return no(barred);
+  const front = await foreground();
+  if (front === null) return no("Oerba Desktop could not tell what is in front on the emulator");
+  if (front.pid !== null) keeper.learn(front.pid);
+  if (!front.front) return no(NOT_IN_FRONT);
+  if (a.act === "logs") return { ok: true, why: "", lines: keeper.last(a.lines) };
+  if (a.act === "look") {
+    const bytes = await within((async () => {
+      const r = await inner("POST", "/api/screenshot");
+      return r.ok && (r.headers.get("content-type") ?? "").startsWith("image/png") ? new Uint8Array(await r.arrayBuffer()) : null;
+    })(), 15_000);
+    return bytes !== null && isPng(bytes) ? { ok: true, why: "", png: bytes } : no("the emulator would not give its screen");
+  }
+  const req = emuRequest(a);
+  if (req === null) return no("that is not something Oerba Desktop does");
+  const done = await within((async () => {
+    const r = await inner("POST", req.path, req.body);
+    const answer: unknown = await r.json().catch(() => null);
+    return r.ok && typeof answer === "object" && answer !== null && (answer as { ok?: unknown }).ok === true;
+  })(), 15_000);
+  // serve-emu's own error is not passed on: it can name paths on this Mac.
+  return done === true ? { ok: true, why: "" } : no("the emulator did not take it");
 }
 
 const server = http.createServer((req, res) => {
@@ -202,12 +292,25 @@ async function stop(): Promise<void> {
   if (stopping) return;
   stopping = true;
   server.close();
+  watchLogs(false);
   try { await router.stopAll(); } catch { /* going anyway */ }
   process.exit(0);
 }
 for (const s of ["SIGINT", "SIGTERM"] as const) process.on(s, () => { void stop(); });
-parent?.on("message", (e) => { if ((e.data as { type?: unknown } | null)?.type === "stop") void stop(); });
-process.on("message", (m) => { if ((m as { type?: unknown } | null)?.type === "stop") void stop(); });
+/** What the app says: stop, keep the logs or let them go, or do one action and say how it came out. One at a time: a second while one
+    runs is answered that it could not be done. */
+let acting = false;
+function onCommand(raw: unknown): void {
+  const m = readCommand(raw);
+  if (m === null) return;
+  if (m.type === "stop") { void stop(); return; }
+  if (m.type === "watch") { watchLogs(m.on); return; }
+  if (acting) { tell({ type: "acted", n: m.n, ok: false, why: "the emulator was busy with another action" }); return; }
+  acting = true;
+  void carryOut(m.action).catch(() => ({ ok: false, why: "the emulator did not take it" })).then((r) => { acting = false; tell({ type: "acted", n: m.n, ...r }); });
+}
+parent?.on("message", (e) => onCommand(e.data));
+process.on("message", onCommand);
 
 server.listen(0, "127.0.0.1", () => {
   const a = server.address();

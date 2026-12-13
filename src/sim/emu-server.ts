@@ -8,7 +8,8 @@ import { app, utilityProcess, type UtilityProcess } from "electron";
 import path from "node:path";
 import { avdOf } from "./android";
 import { androidEnv, type AndroidSdk } from "./android-run";
-import { frontArgs, readMessage } from "./emu-rules";
+import { frontArgs, readMessage, type Acted } from "./emu-rules";
+import { wire, type DriveAction } from "../present/drive";
 import { refusals } from "../shell/hardening";
 import type { SimServing, Started } from "./server";
 
@@ -28,6 +29,9 @@ export class EmuServer implements SimServing {
   private current: Extract<Started, { origin: string }> | null = null;
   private starting: Promise<Started> | null = null;
   private epoch = 0;
+  /** The actions given to the helper that it has not yet answered, by the number each was sent under (0.14.0). */
+  private readonly waiting = new Map<number, (a: Acted | null) => void>();
+  private sent = 0;
   onGone?: () => void;
 
   /** `sdk` gives the SDK whose adb serve-emu runs (by PATH, which the environment names first). */
@@ -76,11 +80,12 @@ export class EmuServer implements SimServing {
         if (m === null) return;
         if (m.type === "ready") finish({ origin: `http://127.0.0.1:${m.port}`, port: m.port, token: m.token, udid: id, serial: args[0]! });
         else if (m.type === "refused") refusals.push(`emu-front:${m.what}`);
+        else if (m.type === "acted") { const done = this.waiting.get(m.n); this.waiting.delete(m.n); done?.(m); }
         else finish({ why: m.why });
       });
       child.on("exit", () => {
         const unasked = this.child === child;
-        if (unasked) { this.child = null; this.current = null; }
+        if (unasked) { this.child = null; this.current = null; for (const w of this.waiting.values()) w(null); this.waiting.clear(); }
         if (done && unasked) this.onGone?.();
         finish({ why: "its helper stopped while starting" });
       });
@@ -92,12 +97,40 @@ export class EmuServer implements SimServing {
     await this.halt();
   }
 
+  /** Gives the helper one action to carry out (0.14.0), and waits for how it came out: null if it did not say within the time, or the
+      helper went. The command is the app's own reading of the workspace's words, and the helper holds it to its shape again. */
+  act(action: DriveAction, timeoutMs = 20_000, signal?: AbortSignal): Promise<Acted | null> {
+    const child = this.child;
+    if (!child || !this.current || signal?.aborted) return Promise.resolve(null);
+    const n = ++this.sent;
+    return new Promise((resolve) => {
+      const finish = (a: Acted | null): void => { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); this.waiting.delete(n); resolve(a); };
+      const onAbort = (): void => finish(null);
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.waiting.set(n, finish);
+      if (!this.post(child, { type: "act", n, action: wire(action) })) finish(null);
+    });
+  }
+
+  /** Has the helper keep the app's logs, or let them go, while a driving session runs (0.14.0). */
+  watch(on: boolean): void {
+    if (this.child) this.post(this.child, { type: "watch", on });
+  }
+
+  private post(child: UtilityProcess, m: unknown): boolean {
+    try { child.postMessage(m); return true; } catch { return false; }
+  }
+
   /** Asks the helper to stop (it ends serve-emu's sessions first), then kills it if it has not gone in time. */
   private async halt(): Promise<void> {
     const child = this.child;
     this.current = null;
     if (!child) return;
     this.child = null;
+    // Nothing waits on a helper that is going: each action it was given is answered as not done.
+    for (const done of this.waiting.values()) done(null);
+    this.waiting.clear();
     await new Promise<void>((resolve) => {
       let gone = false;
       const t = setTimeout(() => { if (!gone) child.kill(); resolve(); }, STOP_MS);
