@@ -1182,11 +1182,11 @@ export async function runSelftest(h: Hooks): Promise<void> {
           act("f1", { act: "look" });
           const look = await answer("f1");
           check("a look is answered with a JPEG at most 540 pixels wide, and its width and height", look["ok"] === true && look["width"] === 540 && look["height"] === 300 && typeof look["image"] === "string" && String(look["image"]).startsWith("/9j/"), JSON.stringify({ ...look, image: String(look["image"]).slice(0, 8) }));
-          check("  and from that first action the bar says who is driving, with Stop", panel.status.driving === "OpenCode in demo");
+          check("  and from that first action the bar says who is driving, with Stop", panel.status.driving === "\u201cOpenCode\u201d in demo");
           const bar = await until("the panel's bar", () => newestBar());
-          const said = await until("the bar's words", async () => ((await bar.executeJavaScript("document.getElementById('drivingby').textContent")) === "OpenCode in demo is driving" ? true : null), 5000).catch(() => false);
+          const said = await until("the bar's words", async () => ((await bar.executeJavaScript("document.getElementById('drivingby').textContent")) === "\u201cOpenCode\u201d in demo is driving" ? true : null), 5000).catch(() => false);
           const stopShown = await bar.executeJavaScript("document.getElementById('stopdrive').getBoundingClientRect().width > 0 && document.getElementById('stopdrive').textContent === 'Stop'");
-          check("  in the bar's own page: \"OpenCode in demo is driving\", and a Stop that can be pressed", said === true && stopShown === true, `${String(said)} ${String(stopShown)}`);
+          check("  in the bar's own page: \"“OpenCode” in demo is driving\", and a Stop that can be pressed", said === true && stopShown === true, `${String(said)} ${String(stopShown)}`);
 
           const before = acted.length;
           act("f2", { act: "install" });
@@ -1212,6 +1212,22 @@ export async function runSelftest(h: Hooks): Promise<void> {
           check("Stop answers the action waiting \"the person pressed Stop\", clears the bar and lets go of the logs", stopped["ok"] === false && stopped["why"] === "the person pressed Stop" && watched.at(-1) === false, JSON.stringify({ stopped, watched }));
           check("  and the workspace is not driven again by the next read, though its port is still listed", await quiet());
           check("  and the late answer of the helper was not sent", done.filter((d) => d["id"] === "00000000000000e1").length === 1);
+
+          // The release-4 question path knows Stop too: a request to open, while stopped, is declined without a question, saying why.
+          const realAskIo = presence.askIo;
+          const realAskFn = agentAsk.ask;
+          const realAsks = presence.asks;
+          const replies: Record<string, unknown>[] = [];
+          let prompted = 0;
+          presence.asks = new AskMemory(0);
+          presence.askIo = { read: async () => ({ v: 1, id: "00000000000000c9", ask: "open", platform: "android", port: 8081, by: "OpenCode" }), answer: async (_o, _n, body) => { replies.push(JSON.parse(body) as Record<string, unknown>); return true; } };
+          agentAsk.ask = async () => { prompted++; return "open"; };
+          ports = [3000, 8081, DRIVE_PORT, ASK_PORT];
+          try {
+            await presence.refresh();
+            await until("the answer to a request while stopped", () => replies[0]);
+          } finally { presence.askIo = realAskIo; agentAsk.ask = realAskFn; presence.asks = realAsks; ports = [3000, 8081, DRIVE_PORT]; }
+          check("a request to open while the workspace is stopped is declined with no question, saying why", prompted === 0 && replies[0]!["answer"] === "declined" && /pressed Stop on this workspace's agent/.test(String(replies[0]!["why"])), JSON.stringify(replies));
 
           // Opened again: a standing yes is not a press, a press (or a question's Open) is.
           const quietOpen = await presence.openInSimulator("alice", "demo", 8081, null, { platform: "android", granted: false });
@@ -1283,6 +1299,12 @@ export async function runSelftest(h: Hooks): Promise<void> {
       const wide = nativeImage.createFromBitmap(Buffer.alloc(1080 * 2400 * 4, 0x40), { width: 1080, height: 2400 }).toPNG();
       const tall = scaleShot(new Uint8Array(wide));
       const small = scaleShot(new Uint8Array(nativeImage.createFromBitmap(Buffer.alloc(300 * 200 * 4, 0x40), { width: 300, height: 200 }).toPNG()));
+      // A look over the limit is encoded again, lower, until it is under; one that cannot be is none.
+      const noise = Buffer.alloc(1080 * 2400 * 4);
+      for (let i = 0; i < noise.length; i++) noise[i] = (i * 2654435761) >>> 24;
+      const noisy = scaleShot(new Uint8Array(nativeImage.createFromBitmap(noise, { width: 1080, height: 2400 }).toPNG()), 150_000);
+      check("a look over the limit is encoded again, lower, until it is under it; one that cannot be made so is none",
+        noisy !== null && noisy.jpeg.length <= 150_000 && scaleShot(new Uint8Array(wide), 10) === null, String(noisy?.jpeg.length));
       check("a screen of 1080 by 2400 is made 540 by 1200, a JPEG; a smaller one is not enlarged; a thing that is not a PNG is none",
         tall?.width === 540 && tall.height === 1200 && tall.jpeg[0] === 0xff && tall.jpeg[1] === 0xd8 && small?.width === 300 && small.height === 200 && scaleShot(new Uint8Array(40)) === null,
         JSON.stringify({ tall: tall && [tall.width, tall.height], small: small && [small.width, small.height] }));

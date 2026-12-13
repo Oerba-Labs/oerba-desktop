@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  devicePath, DRIVE_KEYS, DRIVE_PORT, doneBody, FOCUS_COMMAND, focusVerdict, FOREGROUND_PATH, LOGCAT_PATH, SCREENSHOT_PATH, STEP_MS, driveId, driveUrl, EDGE, emuRequest, EXPO_GO, foregroundVerdict, isPng, KEEP_LOG_LINES, linePid, logEventLines, LogKeeper,
+  ACT_TIMEOUT_MS, devicePath, DRIVE_KEYS, LOOK_LADDER, MAX_LOOK_BYTES, DRIVE_PORT, doneBody, FOCUS_COMMAND, focusVerdict, FOREGROUND_PATH, LOGCAT_PATH, SCREENSHOT_PATH, STEP_MS, driveId, driveUrl, EDGE, emuRequest, EXPO_GO, foregroundVerdict, isPng, KEEP_LOG_LINES, linePid, logEventLines, LogKeeper,
   MAX_ACTIONS_A_SECOND, MAX_DONE_BYTES, MAX_DRIVE_BYTES, NOT_IN_FRONT, parseDrive, plain, PROJECT_ACTIVITY, RateWindow, refusal, SseReader, wire, type DriveAction,
 } from "../src/present/drive";
 import { parsePorts, TOOL_PORTS } from "../src/present/ports";
@@ -326,7 +326,7 @@ test("the app reads from the helper only how an action came out, in its shape", 
 // ---- a session, against stand-ins --------------------------------------------------------------------------------------------
 
 /** A session whose workspace says the actions it is given, one after another, then nothing; whose helper does what a stand-in does. */
-function rig(script: (Record<string, unknown> | "none" | "fail")[], opts: { showing?: () => boolean; act?: SessionDeps["act"]; now?: () => number; idleMs?: number } = {}) {
+function rig(script: (Record<string, unknown> | "none" | "fail")[], opts: { showing?: () => boolean; act?: SessionDeps["act"]; now?: () => number; idleMs?: number; answered?: Map<string, string> } = {}) {
   const log: string[] = [];
   const done: Record<string, unknown>[] = [];
   const ended: string[] = [];
@@ -352,6 +352,7 @@ function rig(script: (Record<string, unknown> | "none" | "fail")[], opts: { show
     watch: (on) => { watching = on; },
     ended: (why, stopped) => { ended.push(`${why}|${stopped}`); },
     ...(opts.now ? { now: opts.now } : {}),
+    ...(opts.answered ? { answered: opts.answered } : {}),
     timings: { showingMs: 20, idleMs: opts.idleMs ?? 1, failMs: 1 },
   });
   return { session, log, done, ended, get driving() { return driving; }, get watching() { return watching; }, get asks() { return asks; } };
@@ -489,18 +490,36 @@ test("every request the helper makes of serve-emu names the panel's own emulator
   assert.equal(devicePath("/api/logcat?package=host.exp.exponent", "emulator-5554"), "/api/logcat?package=host.exp.exponent&device=emulator-5554");
 });
 
-test("an action is done only with the window that has the focus a project of Expo Go, and anything else, unreadable included, refuses", () => {
+test("an action is done only with the default display's focused window a project of Expo Go, and anything else, unreadable included, refuses", () => {
   const line = (w: string): string => `  mCurrentFocus=Window{1a2b3c u0 ${w}}\n`;
-  assert.equal(FOCUS_COMMAND, "dumpsys window | grep mCurrentFocus");
-  assert.equal(focusVerdict(line(`host.exp.exponent/${PROJECT_ACTIVITY}`)), true);
+  const project = `host.exp.exponent/${PROJECT_ACTIVITY}`;
+  assert.equal(FOCUS_COMMAND, "dumpsys window | grep -E 'Display: mDisplayId=|mCurrentFocus='");
+  assert.equal(focusVerdict(line(project)), true, "a line before any Display line is the default display's");
   assert.equal(focusVerdict(line("host.exp.exponent/.experience.ExperienceActivity")), true);
-  for (const w of ["NotificationShade", "StatusBar", "VolumePanel", "host.exp.exponent/host.exp.exponent.experience.HomeActivity", "com.other/host.exp.exponent.experience.ExperienceActivity", "host.exp.exponentx/host.exp.exponent.experience.ExperienceActivity", "Application Not Responding: host.exp.exponent"]) assert.equal(focusVerdict(line(w)), false, w);
-  assert.equal(focusVerdict("  mCurrentFocus=null\n"), false);
+  assert.equal(focusVerdict(`Display: mDisplayId=0\n${line(project)}`), true);
+  for (const w of ["NotificationShade", "StatusBar", "VolumePanel", "host.exp.exponent/host.exp.exponent.experience.HomeActivity", "com.other/host.exp.exponent.experience.ExperienceActivity", "host.exp.exponentx/host.exp.exponent.experience.ExperienceActivity", "Application Not Responding: host.exp.exponent"]) assert.equal(focusVerdict(`Display: mDisplayId=0\n${line(w)}`), false, w);
+  assert.equal(focusVerdict("Display: mDisplayId=0\n  mCurrentFocus=null\n"), false);
   assert.equal(focusVerdict(""), false);
   assert.equal(focusVerdict("error: device offline"), false);
-  assert.equal(focusVerdict(line(`host.exp.exponent/${PROJECT_ACTIVITY}`) + line("NotificationShade")), false, "every focus line must be the project's");
-  assert.ok(STEP_MS.dispatchBy + STEP_MS.dispatch < 20_000, "an action the app has given up on is never done late");
-  assert.ok(STEP_MS.foreground + STEP_MS.focus <= STEP_MS.dispatchBy);
+  assert.equal(focusVerdict("Display: mDisplayId=0\n"), false, "no focus line for display 0");
+  // Another display's focus is not read: a null there does not refuse for ever, and the project there does not pass.
+  assert.equal(focusVerdict(`Display: mDisplayId=0\n${line(project)}Display: mDisplayId=2\n  mCurrentFocus=null\n`), true);
+  assert.equal(focusVerdict(`Display: mDisplayId=0\n${line("NotificationShade")}Display: mDisplayId=2\n${line(project)}`), false);
+  assert.equal(focusVerdict(`Display: mDisplayId=1\n${line(project)}`), false, "display 1's is not display 0's");
+  assert.equal(focusVerdict(`Display: mDisplayId=0\n${line(project)}${line("NotificationShade")}`), false, "every line of display 0 must be the project's");
+  const t = STEP_MS.dispatchBy + STEP_MS.dispatch + STEP_MS.settle;
+  assert.ok(t < ACT_TIMEOUT_MS && ACT_TIMEOUT_MS <= 24_000, "an action the app has given up on is never done late, and the app waits well under the workspace's 30 s");
+  assert.ok(STEP_MS.foreground >= 8000 && STEP_MS.foreground + STEP_MS.settle + STEP_MS.focus <= STEP_MS.dispatchBy);
+});
+
+test("a look over the limit is encoded again, lower and then narrower, and the ladder only goes down", () => {
+  assert.ok(MAX_LOOK_BYTES <= 400_000);
+  assert.deepEqual(LOOK_LADDER[0], [540, 70]);
+  for (let i = 1; i < LOOK_LADDER.length; i++) {
+    const [w0, q0] = LOOK_LADDER[i - 1]!;
+    const [w1, q1] = LOOK_LADDER[i]!;
+    assert.ok(w1 <= w0 && (w1 < w0 || q1 < q0), String(i));
+  }
 });
 
 test("an action served again is answered again with the same body and not done twice, and a refused one waits before the next ask", async () => {
@@ -519,4 +538,16 @@ test("an action served again is answered again with the same body and not done t
   assert.ok(slow.done.length <= 3, String(slow.done.length));
   slow.session.stop();
   await slow.session.finished;
+  // The answered ids outlive a session, kept by the presence: one asked before a Stop is not done by the next session.
+  const kept = new Map<string, string>();
+  const first = rig([acts["tap"]!], { answered: kept });
+  await until("the first answer", () => first.done.length === 1);
+  first.session.stop();
+  await first.session.finished;
+  const next = rig([acts["tap"]!], { answered: kept });
+  await until("the answer again", () => next.done.length === 1);
+  assert.deepEqual(next.log, [], "the next session did not do it");
+  assert.deepEqual(next.done[0], first.done[0]);
+  next.session.stop();
+  await next.session.finished;
 });

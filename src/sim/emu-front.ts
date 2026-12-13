@@ -115,11 +115,18 @@ function inner(method: "GET" | "POST", p: string, body?: object, signal?: AbortS
   return router.handleRequest(new Request(`${frontOrigin(port)}${devicePath(p, serial)}`, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), ...(signal ? { signal } : {}) }));
 }
 
-/** What a thing gives within the time, or null: serve-emu asks adb, which can hang. */
-const within = <T>(work: Promise<T>, ms: number): Promise<T | null> => new Promise((resolve) => {
-  const t = setTimeout(() => resolve(null), ms);
-  work.then((v) => { clearTimeout(t); resolve(v); }, () => { clearTimeout(t); resolve(null); });
-});
+/** What a thing gives within the time, or null: serve-emu asks adb, which can hang. On the time the work's request is aborted (where
+    serve-emu allows it), and it is waited for a little longer, so that the next action never begins while this one is still going. */
+async function within<T>(work: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T | null> {
+  const ctl = new AbortController();
+  const running = work(ctl.signal).then((v) => ({ v }), () => ({ v: null as T | null }));
+  const timeout = new Promise<null>((resolve) => { setTimeout(() => resolve(null), ms).unref?.(); });
+  const first = await Promise.race([running, timeout]);
+  if (first !== null) return first.v;
+  ctl.abort();
+  await Promise.race([running, new Promise((resolve) => { setTimeout(resolve, STEP_MS.settle).unref?.(); })]);
+  return null;
+}
 
 /** The app's own logs: serve-emu's logcat for Expo Go's package, while a driving session runs, kept by process (LogKeeper). */
 let keeper = new LogKeeper();
@@ -161,10 +168,10 @@ function watchLogs(on: boolean): void {
 
 /** What is in front on the emulator, by serve-emu's /api/foreground, as the rule reads it; null where it could not be read. */
 async function foreground(): Promise<{ front: boolean; pid: number | null } | null> {
-  return within((async () => {
-    const r = await inner("GET", FOREGROUND_PATH);
+  return within(async (signal) => {
+    const r = await inner("GET", FOREGROUND_PATH, undefined, signal);
     return r.ok ? foregroundVerdict(await r.json()) : null;
-  })(), STEP_MS.foreground);
+  }, STEP_MS.foreground);
 }
 
 /** Whether the window that has the focus on the panel's emulator is a project of Expo Go, read by a fixed command of this process's own
@@ -195,19 +202,19 @@ async function carryOut(a: DriveAction): Promise<{ ok: boolean; why: string; png
   if (epoch !== mine) return no("the session ended before it was done");
   if (Date.now() - began > STEP_MS.dispatchBy) return no("the emulator was too slow to answer in time");
   if (a.act === "look") {
-    const bytes = await within((async () => {
-      const r = await inner("POST", SCREENSHOT_PATH);
+    const bytes = await within(async (signal) => {
+      const r = await inner("POST", SCREENSHOT_PATH, undefined, signal);
       return r.ok && (r.headers.get("content-type") ?? "").startsWith("image/png") ? new Uint8Array(await r.arrayBuffer()) : null;
-    })(), STEP_MS.dispatch);
+    }, STEP_MS.dispatch);
     return bytes !== null && isPng(bytes) ? { ok: true, why: "", png: bytes } : no("the emulator would not give its screen");
   }
   const req = emuRequest(a);
   if (req === null) return no("that is not something Oerba Desktop does");
-  const done = await within((async () => {
-    const r = await inner("POST", req.path, req.body);
+  const done = await within(async (signal) => {
+    const r = await inner("POST", req.path, req.body, signal);
     const answer: unknown = await r.json().catch(() => null);
     return r.ok && typeof answer === "object" && answer !== null && (answer as { ok?: unknown }).ok === true;
-  })(), STEP_MS.dispatch);
+  }, STEP_MS.dispatch);
   // serve-emu's own error is not passed on: it can name paths on this Mac.
   return done === true ? { ok: true, why: "" } : no("the emulator did not take it");
 }

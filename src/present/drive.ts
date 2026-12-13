@@ -170,18 +170,29 @@ export function foregroundVerdict(answer: unknown): { front: boolean; pid: numbe
 
 /** The fixed command the helper reads the focused window by, itself: nothing from the workspace is in it. serve-emu's own foreground
     read falls back to `mFocusedApp` when `mCurrentFocus` names no activity (the notification shade, the lock screen, the volume panel),
-    so the app can look in front while a system window is over it; this reads the window that has the focus. */
-export const FOCUS_COMMAND = "dumpsys window | grep mCurrentFocus";
+    so the app can look in front while a system window is over it; this reads the window that has the focus. The `Display:` lines are kept
+    because Android prints `mCurrentFocus` once for each display, under its own `Display: mDisplayId=<n>` line
+    (DisplayContent.dump in AOSP's services/core/java/com/android/server/wm; there is no global line), and the default display's is the
+    emulator's screen. */
+export const FOCUS_COMMAND = "dumpsys window | grep -E 'Display: mDisplayId=|mCurrentFocus='";
 
-/** Whether the focused window is a project of Expo Go: every `mCurrentFocus=` line of the dump names `host.exp.exponent/` and its
-    project activity. A window with no activity (the shade is `NotificationShade`, the lock screen `StatusBar`), `null`, a line of any
-    other shape, or no line at all, is not. Taken from the format of Android's `dumpsys window` as the source gives it
-    (`mCurrentFocus=Window{1a2b3c u0 host.exp.exponent/host.exp.exponent.experience.ExperienceActivity}`), not yet seen on the
+/** Whether the default display's (display 0) focused window is a project of Expo Go: its `mCurrentFocus=` line names
+    `host.exp.exponent/` and its project activity. A window with no activity (the shade is `NotificationShade`, the lock screen
+    `StatusBar`), `null`, a line of any other shape, or no line for display 0, is not. Another display's line, a null one included, is not
+    read. A line before any `Display:` line (an Android that prints none) is taken as display 0's. The format is taken from Android's
+    source (`mCurrentFocus=Window{1a2b3c u0 host.exp.exponent/host.exp.exponent.experience.ExperienceActivity}`), not yet seen on the
     owner's emulator: confirmed in their live try, and wrong only in the safe direction, by refusing. */
 export function focusVerdict(dump: string): boolean {
-  const lines = dump.split("\n").map((l) => l.trim()).filter((l) => l.includes("mCurrentFocus="));
-  if (lines.length === 0) return false;
-  return lines.every((l) => {
+  let display = 0;
+  const mine: string[] = [];
+  for (const raw of dump.split("\n")) {
+    const line = raw.trim();
+    const d = /^Display: mDisplayId=([0-9]+)(?![0-9])/.exec(line);
+    if (d !== null) { display = Number(d[1]); continue; }
+    if (display === 0 && line.includes("mCurrentFocus=")) mine.push(line);
+  }
+  if (mine.length === 0) return false;
+  return mine.every((l) => {
     const m = /^mCurrentFocus=Window\{[0-9a-f]+ u[0-9]+ ([A-Za-z0-9_.]+)\/([A-Za-z0-9_.$]+)\}$/.exec(l);
     if (m === null || m[1] !== EXPO_GO) return false;
     const activity = m[2]!.startsWith(".") ? `${m[1]}${m[2]}` : m[2];
@@ -201,9 +212,19 @@ export const FOREGROUND_PATH = "/api/foreground";
 export const SCREENSHOT_PATH = "/api/screenshot";
 export const LOGCAT_PATH = `/api/logcat?package=${EXPO_GO}`;
 
-/** The longest each step of an action may take in the helper, and the latest it may be dispatched after it began: together under the
-    app's 20 seconds, so that an action the app has given up on is never done late. */
-export const STEP_MS = { foreground: 5000, focus: 5000, dispatchBy: 11_000, dispatch: 6000 } as const;
+/** The longest each step of an action may take in the helper, and the latest it may be dispatched after it began. serve-emu's foreground
+    read is several adb calls (dumpsys window, dumpsys package, pidof), slow on a slow emulator. A step that times out is given up and
+    waited for up to `settle` more, so that the next action never overlaps it. Together at most dispatchBy + dispatch + settle (21 s),
+    inside the app's own wait for the helper (ACT_TIMEOUT_MS) so that an action the app has given up on is never done late, which is in
+    turn inside the workspace's 30 s. */
+export const STEP_MS = { foreground: 8000, focus: 5000, dispatchBy: 14_000, dispatch: 6000, settle: 1000 } as const;
+export const ACT_TIMEOUT_MS = 24_000;
+
+/** The most bytes of a look's JPEG: the workspace refuses an image over 512 KB decoded, and this is under it with room. */
+export const MAX_LOOK_BYTES = 400_000;
+/** What a look is encoded at, in turn, until it is under the limit: the first is the usual (LOOK_WIDTH, LOOK_QUALITY), then lower
+    qualities, then narrower. */
+export const LOOK_LADDER: readonly (readonly [width: number, quality: number])[] = [[540, 70], [540, 50], [540, 35], [540, 20], [400, 35], [300, 30], [200, 25]];
 
 /** The request serve-emu is made, for an action that does something on the device: its route and body, in serve-emu's own words. A
     tap and a swipe are fractions of the screen as read (a swipe's time is `durationMs`), a text is typed, and a key is serve-emu's named

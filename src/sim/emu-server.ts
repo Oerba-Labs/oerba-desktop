@@ -9,7 +9,7 @@ import path from "node:path";
 import { avdOf } from "./android";
 import { androidEnv, type AndroidSdk } from "./android-run";
 import { frontArgs, readMessage, type Acted } from "./emu-rules";
-import { wire, type DriveAction } from "../present/drive";
+import { ACT_TIMEOUT_MS, wire, type DriveAction } from "../present/drive";
 import { refusals } from "../shell/hardening";
 import type { SimServing, Started } from "./server";
 
@@ -99,7 +99,7 @@ export class EmuServer implements SimServing {
 
   /** Gives the helper one action to carry out (0.14.0), and waits for how it came out: null if it did not say within the time, or the
       helper went. The command is the app's own reading of the workspace's words, and the helper holds it to its shape again. */
-  act(action: DriveAction, timeoutMs = 20_000, signal?: AbortSignal): Promise<Acted | null> {
+  act(action: DriveAction, timeoutMs = ACT_TIMEOUT_MS, signal?: AbortSignal): Promise<Acted | null> {
     const child = this.child;
     if (!child || !this.current || signal?.aborted) return Promise.resolve(null);
     const n = ++this.sent;

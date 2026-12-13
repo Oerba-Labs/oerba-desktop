@@ -172,14 +172,16 @@ only wires them in.
     number of log lines from 1 to 200, and who drives, a plain name of at most 30 characters not beginning "Oerba", "macOS" or "Apple"
     in any case, else "An agent". Any other act, version, key or value is answered not done, and is not done in part. It names no
     device, app, package, path or address. An action the workspace serves again (its answer did not arrive) is answered again with
-    the same body and never done twice (the last 16 are kept); after a refused or malformed one, or an answer served again, the app waits
+    the same body and never done twice (the last 16 of each workspace are kept in memory, across sessions); after a refused or malformed one, or an answer served again, the app waits
     a quarter of a second before the next ask.
   - *What is checked before each action.* At most five a second (only the actions done are counted); no swipe starting in the top or
     bottom 5% of the screen; and the workspace's app in front by two reads: serve-emu's `/api/foreground` (Expo Go, `host.exp.exponent`,
     showing a project, its `ExperienceActivity`, not its home, launcher or error screen), and, because that read falls back to the
     focused *app* when the focused *window* has no activity (the notification shade, the lock screen, the volume panel), the helper's own
-    read of the window that has the focus, by a fixed command of its own (`adb -s <the panel's serial> shell "dumpsys window | grep
-    mCurrentFocus"`, nothing from the workspace in it), which must name `host.exp.exponent/` and that activity. Anything unreadable
+    read of the window that has the focus, by a fixed command of its own (`adb -s <the panel's serial> shell "dumpsys window | grep -E 'Display: mDisplayId=|mCurrentFocus='"`, nothing from the workspace in
+    it), in which the default display's (display 0) `mCurrentFocus` must name `host.exp.exponent/` and that activity; another
+    display's line is not read (Android prints one `mCurrentFocus` for each display, under its `Display: mDisplayId=` line, in
+    `DisplayContent.dump`; it prints no global one). Anything unreadable
     refuses. A refusal says only "the app is not in front", and nothing of what is. The helper checks the swipe and these reads again
     itself, and holds what it is given to the same shape. The format of that line is taken from Android's source, and is confirmed
     in the person's own live try; a different format would refuse, never let an action through.
@@ -189,10 +191,12 @@ only wires them in.
     answers that it is not connected, and does not fall to the first device it finds (a phone on USB, another emulator) or change its
     own choice. No route is added to the front's own door, so no page, and nothing on the network, can ask for these, and the token never
     leaves the helper for them. (The front's own `route()` still lets the panel's page ask without `device`, as it did: whether the page
-    sends it on every request was not proved.) The helper takes at most 5 s for each read and 6 s to dispatch, and dispatches only within
-    11 s of the action's beginning, so an action the app has given up on (its limit is 20 s) is not done late. An epoch moved by the end
+    sends it on every request was not proved.) The helper takes at most 8 s for serve-emu's foreground read, 5 s for the focus read and 6 s to dispatch (a step
+    that times out is aborted where serve-emu allows, and waited for 1 s more, so the next action does not overlap it), and dispatches only within
+    14 s of the action's beginning, so an action the app has given up on (its limit is 24 s, under the workspace's 30) is not done late. An epoch moved by the end
     of every session means an action that began before Stop is not dispatched after it; one already dispatched finishes. A look is
-    serve-emu's PNG, which the app scales with Electron's own image code to at most 540 pixels wide and sends as a JPEG: nothing is
+    serve-emu's PNG, which the app scales with Electron's own image code to at most 540 pixels wide and sends as a JPEG of at most 400 KB
+    (encoded again lower, then narrower, until it is, else "the screenshot was too large to send"): nothing is
     written to disk. The logs are serve-emu's logcat for Expo Go's package while a session runs; because its package filter passes any
     line that merely names the package, the app keeps only lines whose process is Expo Go's own, the newest 500, and an answer holds at
     most 200, each at most 300 characters. These are what the app's own code logged, which the workspace's code could write itself.
@@ -200,10 +204,11 @@ only wires them in.
     characters made spaces, and for a look the JPEG's base64 with its width and height, for logs the lines; at most a megabyte. Where
     serve-emu or adb said why an action failed, that is not passed on (it can name paths on this Mac). So what a workspace learns of
     the Mac is what is on the emulator's screen while its own app is in front, and the emulator's screen size.
-  - *What the person sees, and Stop.* From the first action the bar says "<name> in <workspace> is driving" with **Stop**, until the
+  - *What the person sees, and Stop.* From the first action the bar says "“<name>” in <workspace> is driving" with **Stop**, until the
     session ends; the name is the workspace's own word, set as text, cut, and not one that begins as Oerba's or the system's. Stop ends
     the session and answers the action waiting "the person pressed Stop"; an action already on the emulator when it was pressed may
-    still finish. It starts none for that workspace until its app is opened on a device again, once that has opened, by the person's press
+    still finish. A workspace stopped is also declined, with no question, when it next asks to open its app (`lab device open`), with
+    the reason, which is how a Stop between actions reaches the agent. It starts none for that workspace until its app is opened on a device again, once that has opened, by the person's press
     or the Open or Always of a request's question. The hold is kept in `devices.json` beside the standing yes, written only by the
     person's Stop and so kept across a restart of the app. The workspace's own request to open, with a standing yes, opens the app
     with no press and does not lift Stop; otherwise a stopped agent could undo it by asking. A session ended any other way leaves

@@ -244,6 +244,14 @@ export class Presence {
   /** The driving session (0.14.0; src/present/session.ts), if one runs: only for the workspace whose app the panel shows on an Android
       emulator. One at a time, as the panel shows one app. */
   private drive: { key: string; session: DriveSession } | null = null;
+  /** The actions answered, by workspace, the last 16 of each, in memory: a session started after another ended still knows them. */
+  private readonly driveAnswered = new Map<string, Map<string, string>>();
+  private keepAnswered(key: string): Map<string, string> {
+    const m = new Map<string, string>();
+    this.driveAnswered.set(key, m);
+    while (this.driveAnswered.size > 50) this.driveAnswered.delete(this.driveAnswered.keys().next().value as string);
+    return m;
+  }
   /** How a workspace's driving port is asked and answered: at its own door, as the person, by Deps' fetch, with no redirects, 25 seconds
       for a `/next` and MAX_DRIVE_BYTES of it, and 10 seconds for a `/done`. Replaced only by the self-test. */
   driveIo: DriveIo = {
@@ -453,7 +461,8 @@ export class Presence {
     const same = (): boolean => { const c = this.drivable(); return c !== null && c.udid === t.udid && c.remote === t.remote && wsKey(c.owner, c.name) === key; };
     const session: DriveSession = new DriveSession({
       owner: t.owner, name: t.name, io: this.driveIo, showing: same,
-      act: (a, signal) => panel.act(a, signal), scale: (png) => scaleShot(png), driving: (by) => panel.driving(by === null ? null : clean(`${by} in ${t.name}`, 90)), watch: (on) => panel.watch(on),
+      act: (a, signal) => panel.act(a, signal), scale: (png) => scaleShot(png), driving: (by) => panel.driving(by === null ? null : clean(`“${by}” in ${t.name}`, 90)),
+      answered: this.driveAnswered.get(key) ?? this.keepAnswered(key), watch: (on) => panel.watch(on),
       ended: (_why, byStop) => { if (this.drive?.session === session) this.drive = null; if (byStop) this.d.memory.stop(t.owner, t.name); },
       ...(this.driveTimings ? { timings: this.driveTimings } : {}),
     });
@@ -495,6 +504,9 @@ export class Presence {
       await this.askIo.answer(owner, name, answerBody(ask.id, answer, device, why)).catch(() => false);
     };
     const panel = this.d.panel;
+    // A workspace the person stopped is not asked about: its agent is told so, which is how a Stop between actions reaches it. The hold
+    // is lifted by the person's own open alone.
+    if (this.d.memory.isStopped(owner, name)) { await send("declined", "", "The person pressed Stop on this workspace's agent; it drives and opens again only when they open the app themselves."); return false; }
     if (ask.platform === "ios") { await send("refused", "", "An agent never opens the iOS Simulator: a workspace's code there can read this Mac's files. Ask the person to open it."); return false; }
     if (!panel) { await send("refused", "", "This Oerba has no dev panel."); return false; }
     if (!this.listening.get(key)?.includes(ask.port)) { await send("failed", "", `Metro is not listening on ${ask.port} in ${name}: start it, then ask again.`); return false; }

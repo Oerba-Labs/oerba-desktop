@@ -35,6 +35,9 @@ export interface SessionDeps {
   watch(on: boolean): void;
   /** The session ended, and why; `stopped` where it was the person's Stop. Called once. */
   ended(why: string, stopped: boolean): void;
+  /** The ids answered and the bodies they were answered with, kept by the presence across sessions of one workspace (at most 16): an action
+      asked before a session ended, whose answer failed, is not done by the next. */
+  answered?: Map<string, string>;
   now?: () => number;
   /** How often the panel is looked at, how long it waits after an ask that found nothing, and after one that failed. */
   timings?: { showingMs: number; idleMs: number; failMs: number };
@@ -51,7 +54,7 @@ export class DriveSession {
   private fails = 0;
   /** The last 16 actions answered, by id, with the body each was answered with: the workspace serves a waiting action to every ask until it
       is answered, so one served again (our answer did not arrive) is answered again with the same body, and never done twice. */
-  private readonly answered = new Map<string, string>();
+  private readonly answered: Map<string, string>;
   private readonly rate = new RateWindow();
   private readonly timer: ReturnType<typeof setInterval>;
   private wake: (() => void) | null = null;
@@ -61,6 +64,7 @@ export class DriveSession {
   readonly finished: Promise<void>;
 
   constructor(private readonly d: SessionDeps) {
+    this.answered = d.answered ?? new Map();
     this.t = d.timings ?? { showingMs: 1000, idleMs: 250, failMs: 1000 };
     d.watch(true);
     this.timer = setInterval(() => { if (!d.showing()) this.end("the panel no longer shows that app"); }, this.t.showingMs);
@@ -148,7 +152,7 @@ export class DriveSession {
     if (a.act === "look") {
       if (!r.png) return { ok: false, why: "the emulator gave no picture" };
       const shot = this.d.scale(r.png);
-      return shot === null ? { ok: false, why: "the picture could not be made smaller" } : { ok: true, why: "", image: shot };
+      return shot === null ? { ok: false, why: "the screenshot was too large to send" } : { ok: true, why: "", image: shot };
     }
     if (a.act === "logs") return { ok: true, why: "", lines: r.lines ?? [] };
     return { ok: true, why: "" };
