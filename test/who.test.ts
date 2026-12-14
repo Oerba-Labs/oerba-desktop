@@ -1,7 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { approved, hasHandle, readWho } from "../src/setup/who";
-import { parseBackendState, probeAll, probeOerba, probeTailscaleState, TAILSCALE_ARGS, TAILSCALE_CLI, type FetchLike } from "../src/setup/probes";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseBackendState, parseDeviceKey, probeAll, probeOerba, probeTailscale, TAILSCALE_ARGS, TAILSCALE_CLI, TAILSCALE_ENV, type FetchLike } from "../src/setup/probes";
+import { runStatus } from "../src/setup/run";
 
 // The keys Oerba Desktop reads of GET /api/who, as Oerba's published client contract lists them:
 // handle and github, both strings. The answers below are shaped as console/app.py's `who` returns them.
@@ -60,12 +64,47 @@ test("Tailscale's state is read from the backend state alone", () => {
 
 test("the app asks Tailscale for its status and nothing that changes it", async () => {
   const calls: [string, readonly string[]][] = [];
-  await probeTailscaleState(async (file, args) => { calls.push([file, args]); return '{"BackendState":"Running"}'; });
+  const envs: unknown[] = [];
+  await probeTailscale(async (file, args, env) => { calls.push([file, args]); envs.push(env); return '{"BackendState":"Running"}'; });
+  assert.deepEqual(envs, [{ TAILSCALE_BE_CLI: "1" }]);
   assert.deepEqual(calls, [[TAILSCALE_CLI, ["status", "--json"]]]);
   assert.deepEqual([...TAILSCALE_ARGS], ["status", "--json"]);
   for (const forbidden of ["up", "login", "logout", "set", "down", "switch", "serve", "funnel", "ssh", "file"]) assert.equal(TAILSCALE_ARGS.includes(forbidden), false);
-  const dead = await probeTailscaleState(async () => { throw new Error("spawn failed"); });
-  assert.equal(dead, "unreadable");
+  const dead = await probeTailscale(async () => { throw new Error("spawn failed"); });
+  assert.deepEqual(dead, { state: "unreadable", deviceKey: null });
+});
+
+// Opened from the Finder an app has no terminal's variables, and Tailscale's program then tries to open its window: what it prints is no JSON.
+test("the variable that makes Tailscale answer reaches the program, beside the app's own environment", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "oerba-run-"));
+  try {
+    const stand = join(dir, "tailscale");
+    writeFileSync(stand, `#!/bin/sh
+[ "$TAILSCALE_BE_CLI" = 1 ] || { echo "The Tailscale GUI failed to start: Cannot run Tailscale GUI. Another instance is already running."; exit 0; }
+[ -n "$HOME" ] && [ "$*" = "status --json" ] && echo '{"BackendState":"Running"}'
+`, { mode: 0o755 });
+    assert.equal(parseBackendState(await runStatus(stand, TAILSCALE_ARGS, {})), "unreadable");
+    assert.equal(parseBackendState(await runStatus(stand, TAILSCALE_ARGS, TAILSCALE_ENV)), "running");
+    assert.equal(await runStatus(join(dir, "no-such"), TAILSCALE_ARGS, TAILSCALE_ENV), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const KEY = `nodekey:${"0123456789abcdef".repeat(4)}`;
+test("this device's key is read from its own entry, in its one shape, and never a peer's", () => {
+  assert.equal(parseDeviceKey(JSON.stringify({ Self: { PublicKey: KEY }, Peer: {} })), KEY);
+  assert.equal(parseDeviceKey(JSON.stringify({ Peer: { [KEY]: { PublicKey: KEY } } })), null);
+  for (const bad of ["", "nodekey:", KEY.toUpperCase(), `${KEY}0`, `${KEY}\n`, KEY.replace("nodekey", "privkey"), 7, null, {}]) {
+    assert.equal(parseDeviceKey(JSON.stringify({ Self: { PublicKey: bad } })), null, JSON.stringify(bad));
+  }
+  for (const bad of [null, "", "not json", "[]", "null", "{}", '{"Self":null}', '{"Self":[]}']) assert.equal(parseDeviceKey(bad), null, String(bad));
+});
+
+test("the key is kept only where Oerba did not answer", async () => {
+  const run = async (): Promise<string> => JSON.stringify({ BackendState: "Running", Self: { PublicKey: KEY } });
+  const silent = await probeAll({ exists: () => true, run, fetchFn: answering(503, ""), oerbaOrigin: "https://app.oerba.dev" });
+  assert.equal(silent.deviceKey, KEY);
+  const heard = await probeAll({ exists: () => true, run, fetchFn: answering(200, '{"handle":"ada"}'), oerbaOrigin: "https://app.oerba.dev" });
+  assert.equal(heard.deviceKey, null);
 });
 
 test("with no Tailscale app, nothing is run", async () => {

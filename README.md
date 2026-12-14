@@ -12,8 +12,8 @@ On opening, the setup screen runs read-only checks and ticks each one when it se
 first that is not:
 
 1. **Tailscale installed**: looks for `/Applications/Tailscale.app`; if absent, a button opens Tailscale's download page in the browser.
-2. **Signed in to Tailscale**: reads Tailscale's state with `tailscale status --json` and keeps only its backend state. If that cannot be read, the screen says so and judges by step 3.
-3. **Invited to Oerba**: asks `https://app.oerba.dev/api/who` from the main process. Any proper answer means Oerba has been shared with the person; no answer means asking whoever sent them the app.
+2. **Signed in to Tailscale**: reads Tailscale's state with `tailscale status --json` and keeps its backend state and, for step 3, this Mac's own public key. It is run with `TAILSCALE_BE_CLI=1`, without which Tailscale's program tries to open its window when the app was opened from the Finder, and says nothing of its state (0.3.0 to 0.14.0). If that cannot be read, the screen says so and judges by step 3.
+3. **Invited, and this Mac approved**: asks `https://app.oerba.dev/api/who` from the main process. Any proper answer means Oerba has been shared with the person and lets this Mac in. No answer means one of two things the app cannot tell apart: the invitation is not accepted, or it is and the platform's owner has not approved this Mac yet, which every new Mac waits for (the lab's Tailnet Lock) and one signed in to Tailscale afresh may. So the screen says both, with this Mac's public key and **Copy this Mac's key**, for the person to send to whoever invited them.
 4. **Your name** and 5. **Access asked for and approved**: read from the same answer. The person does these in Oerba's own welcome page, so once Oerba answers the app loads it, and the setup screen only says what Oerba will ask.
 6. **In**: Oerba's pages load in the window.
 

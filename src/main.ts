@@ -2,7 +2,6 @@
    Oerba's live pages. It deploys nothing, holds no secret and changes nothing on the computer. */
 
 import { app, autoUpdater as squirrel, BrowserWindow, dialog, ipcMain, nativeTheme, net, powerMonitor, shell, WebContentsView, type WebPreferences } from "electron";
-import { execFile } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -11,8 +10,9 @@ import { declareBundledScheme, serveBundled } from "./shell/protocol";
 import { configFrom, TAILSCALE_DOWNLOAD } from "./config";
 import { unexpectedSwitches } from "./policy/argv";
 import { isSetupSender, type NavPolicy } from "./policy/navigation";
-import { probeAll, type FetchLike, type RunStatus } from "./setup/probes";
-import { checkingSetup, computeSetup, type SetupState } from "./setup/state";
+import { probeAll, type FetchLike } from "./setup/probes";
+import { runStatus } from "./setup/run";
+import { checkingSetup, computeSetup, deviceKeyLine, type SetupState } from "./setup/state";
 import { isOerbaPage } from "./policy/navigation";
 import { roomOf, safeRoute } from "./present/routes";
 import { OPEN_PALETTE_JS } from "./present/palette";
@@ -81,10 +81,7 @@ let polling = false;
 let panel: SimPanel | null = null;
 let devSetup: DevSetup | null = null;
 
-// What the probes touch: a file's existence, one fixed program with fixed words and no shell, and a GET.
-const run: RunStatus = (file, args) => new Promise((resolve) => {
-  execFile(file, [...args], { timeout: 5000, maxBuffer: 4_000_000, windowsHide: true }, (_err, stdout) => resolve(stdout ? String(stdout) : null));
-});
+// What the probes touch: a file's existence, one fixed program with fixed words, a fixed variable and no shell (src/setup/run.ts), and a GET.
 const fetchFn: FetchLike = (url, init) => net.fetch(url, init);
 const presentFetch: PresentFetch = (url, init) => net.fetch(url, init);
 let quitting = false;
@@ -278,7 +275,7 @@ function openPalette(): void {
 }
 
 async function check(): Promise<void> {
-  const probes = await probeAll({ exists: existsSync, run, fetchFn, oerbaOrigin: config.oerbaOrigin });
+  const probes = await probeAll({ exists: existsSync, run: runStatus, fetchFn, oerbaOrigin: config.oerbaOrigin });
   current = computeSetup(probes);
   if (setupView && !setupView.webContents.isDestroyed()) setupView.webContents.send("setup:state", current);
   if (current.ready) showOerba();
@@ -311,6 +308,11 @@ ipcMain.handle("setup:act", async (event, action: unknown) => {
   if (!fromSetup(event)) return;
   if (action === "open-tailscale-download") await shell.openExternal(TAILSCALE_DOWNLOAD);
   else if (action === "recheck") await check();
+  else if (action === "copy-device-key") {
+    // The key the main process itself read, never words the page hands over.
+    const key = current?.steps.find((s) => s.deviceKey !== undefined)?.deviceKey;
+    if (key !== undefined) mac.copy(deviceKeyLine(key));
+  }
 });
 
 app.whenReady().then(() => {

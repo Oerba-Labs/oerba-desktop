@@ -119,6 +119,16 @@ export async function runSelftest(h: Hooks): Promise<void> {
     check("setup page has exactly its three calls", bridge === "act,getState,onState", String(bridge));
     const leak = await setup.webContents.executeJavaScript("typeof require + typeof process + typeof ipcRenderer");
     check("setup page has no Node", leak === "undefinedundefinedundefined", String(leak));
+    // Where this Mac has Tailscale running and the stand-in Oerba is silent, the third step offers this Mac's key, and Copy copies it.
+    const keyShown = String(await until("the first look", () => setup.webContents.executeJavaScript("document.querySelector('#steps')?.textContent.includes('Checking…') ? null : (document.querySelector('#steps code.key')?.textContent ?? 'none')")));
+    if (keyShown === "none") check("with no Tailscale running here, no key is offered", await setup.webContents.executeJavaScript("document.querySelectorAll('#steps code').length === 0") === true);
+    else {
+      check("the third step shows this Mac's key", /^nodekey:[0-9a-f]{64}$/.test(keyShown));
+      await setup.webContents.executeJavaScript("[...document.querySelectorAll('#steps button')].find((b) => b.textContent === \"Copy this Mac's key\").click(); 1");
+      await until("the key copied", () => (setupCopied.length > 0 ? true : null));
+      check("Copy this Mac's key copies it, with what it is", setupCopied.join("|") === `This Mac's key for Oerba: ${keyShown}`);
+      setupCopied.length = 0;
+    }
 
     // 2. A page of another origin, in a view like Oerba's (no preload), gets no bridge and its device asks are refused.
     const stranger = new BrowserWindow({ show: false, webPreferences: { ...h.SAFE } });

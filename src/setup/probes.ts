@@ -8,17 +8,37 @@ export const TAILSCALE_APP = "/Applications/Tailscale.app";
 export const TAILSCALE_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 /** The one set of arguments ever given to Tailscale: it reports, and changes nothing. */
 export const TAILSCALE_ARGS: readonly string[] = ["status", "--json"];
+/** What makes Tailscale's one program answer as its command line. Without it, and without a terminal's own variables, which an
+    app opened from the Finder has not got, it tries to open its window instead and says "The Tailscale GUI failed to start". */
+export const TAILSCALE_ENV: Readonly<Record<string, string>> = { TAILSCALE_BE_CLI: "1" };
 
-/** Takes the program's standard output, or null where it could not be run or gave nothing. Run without a shell. */
-export type RunStatus = (file: string, args: readonly string[]) => Promise<string | null>;
+/** Takes the program's standard output, or null where it could not be run or gave nothing. Run without a shell, with `env`
+    added to the app's own environment. */
+export type RunStatus = (file: string, args: readonly string[], env: Readonly<Record<string, string>>) => Promise<string | null>;
 
-/** Reads only the backend state from `tailscale status --json` and keeps nothing else of it. */
-export function parseBackendState(stdout: string | null): TailscaleState {
-  if (stdout === null) return "unreadable";
+/** What is kept of `tailscale status --json`: its backend state, and this device's own node key, which is public. */
+export interface TailscaleSeen { state: TailscaleState; deviceKey: string | null }
+
+const asObject = (stdout: string | null): Record<string, unknown> | null => {
+  if (stdout === null) return null;
   let parsed: unknown;
-  try { parsed = JSON.parse(stdout); } catch { return "unreadable"; }
-  if (typeof parsed !== "object" || parsed === null) return "unreadable";
-  const state = (parsed as Record<string, unknown>)["BackendState"];
+  try { parsed = JSON.parse(stdout); } catch { return null; }
+  return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+};
+
+/** This device's node key, the public half of what it proves itself with on its tailnet, or null for anything of another shape. */
+export function parseDeviceKey(stdout: string | null): string | null {
+  const self = asObject(stdout)?.["Self"];
+  if (typeof self !== "object" || self === null) return null;
+  const key = (self as Record<string, unknown>)["PublicKey"];
+  return typeof key === "string" && /^nodekey:[0-9a-f]{64}$/.test(key) ? key : null;
+}
+
+/** Reads the backend state from `tailscale status --json`. */
+export function parseBackendState(stdout: string | null): TailscaleState {
+  const parsed = asObject(stdout);
+  if (parsed === null) return "unreadable";
+  const state = parsed["BackendState"];
   if (typeof state !== "string") return "unreadable";
   if (state === "Running") return "running";
   if (state === "NeedsLogin") return "needs-login";
@@ -26,10 +46,10 @@ export function parseBackendState(stdout: string | null): TailscaleState {
   return "other";
 }
 
-export async function probeTailscaleState(run: RunStatus): Promise<TailscaleState> {
+export async function probeTailscale(run: RunStatus): Promise<TailscaleSeen> {
   let out: string | null = null;
-  try { out = await run(TAILSCALE_CLI, TAILSCALE_ARGS); } catch { out = null; }
-  return parseBackendState(out);
+  try { out = await run(TAILSCALE_CLI, TAILSCALE_ARGS, TAILSCALE_ENV); } catch { out = null; }
+  return { state: parseBackendState(out), deviceKey: parseDeviceKey(out) };
 }
 
 const MAX_BODY = 100_000;
@@ -61,9 +81,10 @@ export interface ProbeDeps {
 
 export async function probeAll(d: ProbeDeps): Promise<Probes> {
   const tailscaleInstalled = d.exists(TAILSCALE_APP);
-  const [tailscale, oerba] = await Promise.all([
-    tailscaleInstalled ? probeTailscaleState(d.run) : Promise.resolve<TailscaleState>("unreadable"),
+  const [seen, oerba] = await Promise.all([
+    tailscaleInstalled ? probeTailscale(d.run) : Promise.resolve<TailscaleSeen>({ state: "unreadable", deviceKey: null }),
     probeOerba(d.fetchFn, d.oerbaOrigin, d.timeoutMs),
   ]);
-  return { tailscaleInstalled, tailscale, oerba };
+  // The key is of use only where Oerba did not answer, so it is dropped where it did.
+  return { tailscaleInstalled, tailscale: seen.state, deviceKey: oerba.answered ? null : seen.deviceKey, oerba };
 }

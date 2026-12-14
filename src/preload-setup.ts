@@ -10,6 +10,6 @@ if (bundled) {
   contextBridge.exposeInMainWorld("oerbaSetup", {
     getState: (): Promise<unknown> => ipcRenderer.invoke("setup:get"),
     onState: (cb: (state: unknown) => void): void => { ipcRenderer.on("setup:state", (_event, state: unknown) => cb(state)); },
-    act: (action: "open-tailscale-download" | "recheck"): Promise<void> => ipcRenderer.invoke("setup:act", action),
+    act: (action: "open-tailscale-download" | "copy-device-key" | "recheck"): Promise<void> => ipcRenderer.invoke("setup:act", action),
   });
 }

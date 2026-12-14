@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkingSetup, computeSetup, type Probes } from "../src/setup/state";
+import { checkingSetup, computeSetup, deviceKeyLine, type Probes } from "../src/setup/state";
 import { readWho } from "../src/setup/who";
 
 const who = (o: object) => readWho(o);
-const probes = (o: Partial<Probes>): Probes => ({ tailscaleInstalled: true, tailscale: "running", oerba: { answered: false, who: null }, ...o });
+const probes = (o: Partial<Probes>): Probes => ({ tailscaleInstalled: true, tailscale: "running", deviceKey: null, oerba: { answered: false, who: null }, ...o });
 const status = (p: Probes) => computeSetup(p).steps.map((s) => `${s.id}:${s.status}`).join(" ");
 
 test("nothing installed: the first step is next, with the download, and nothing is ready", () => {
@@ -26,8 +26,30 @@ test("installed but not signed in: the second step is next, and it only asks", (
 test("signed in but not invited: the third step is next and says whom to ask", () => {
   const s = computeSetup(probes({}));
   assert.equal(status(probes({})), "installed:done signed-in:done invited:next name:waiting access:waiting");
-  assert.match(s.steps[2]?.hint ?? "", /Ask whoever sent you the app/);
+  assert.match(s.steps[2]?.hint ?? "", /ask whoever sent you the app for one/);
   assert.equal(s.ready, false);
+});
+
+// Since the lab's Tailnet Lock (9 Dec 2026) an accepted invitation is not enough: the device waits to be signed, and Oerba is only silent.
+const KEY = `nodekey:${"0123456789abcdef".repeat(4)}`;
+test("signed in and Oerba silent: the third step says this Mac may be waiting to be approved, and offers its key to send", () => {
+  const s = computeSetup(probes({ deviceKey: KEY }));
+  assert.match(s.steps[2]?.hint ?? "", /this Mac may be waiting to be approved: send its key to whoever invited you/);
+  assert.equal(s.steps[2]?.action, "copy-device-key");
+  assert.equal(s.steps[2]?.deviceKey, KEY);
+  assert.equal(deviceKeyLine(KEY), `This Mac's key for Oerba: ${KEY}`);
+  const none = computeSetup(probes({}));
+  assert.match(none.steps[2]?.hint ?? "", /may be waiting to be approved: tell whoever invited you/);
+  assert.equal(none.steps[2]?.action, undefined);
+});
+
+test("the key is offered at no other step, and never once Oerba answers", () => {
+  for (const p of [probes({ deviceKey: KEY, tailscale: "needs-login" }), probes({ deviceKey: KEY, tailscale: "stopped" }), probes({ deviceKey: KEY, tailscaleInstalled: false }),
+    probes({ deviceKey: KEY, oerba: { answered: true, who: who({ handle: "ada", person: "member" }) } })]) {
+    const s = computeSetup(p);
+    assert.equal(s.steps.some((x) => x.deviceKey !== undefined || x.action === "copy-device-key"), false);
+    assert.equal(JSON.stringify(s).includes("nodekey:"), false);
+  }
 });
 
 test("Tailscale unreadable: sign-in is judged by Oerba's answer, and the screen says so", () => {

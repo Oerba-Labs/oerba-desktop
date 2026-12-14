@@ -2,12 +2,12 @@
 
 export {};
 
-interface Step { id: string; title: string; status: "done" | "next" | "waiting" | "ask"; hint: string; action?: string }
+interface Step { id: string; title: string; status: "done" | "next" | "waiting" | "ask"; hint: string; action?: string; deviceKey?: string }
 interface State { steps: Step[]; ready: boolean; note: string }
 interface Bridge {
   getState(): Promise<unknown>;
   onState(cb: (s: unknown) => void): void;
-  act(a: "open-tailscale-download" | "recheck"): Promise<void>;
+  act(a: "open-tailscale-download" | "copy-device-key" | "recheck"): Promise<void>;
 }
 
 const bridge = (window as unknown as { oerbaSetup?: Bridge }).oerbaSetup;
@@ -40,6 +40,13 @@ function draw(state: State): void {
       const b = node("button", "primary", "Get Tailscale");
       b.type = "button";
       b.addEventListener("click", () => { void bridge.act("open-tailscale-download"); });
+      body.append(b);
+    }
+    if (s.action === "copy-device-key" && typeof s.deviceKey === "string" && bridge) {
+      body.append(node("code", "key", s.deviceKey));
+      const b = node("button", "primary", "Copy this Mac's key");
+      b.type = "button";
+      b.addEventListener("click", () => { void bridge.act("copy-device-key").then(() => { b.textContent = "Copied"; }); });
       body.append(b);
     }
     li.append(body);
